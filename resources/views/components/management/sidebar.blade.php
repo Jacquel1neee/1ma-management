@@ -1,0 +1,98 @@
+<aside class="management-sidebar">
+
+    <a href="{{ route('admin.dashboard') }}"
+       class="sidebar-brand">
+
+        <img
+            src="{{ asset('images/branding/logo-light-normalized.png') }}"
+            class="sidebar-logo logo-light"
+            alt="One Martial Art">
+
+        <img
+            src="{{ asset('images/branding/logo-dark-normalized.png') }}"
+            class="sidebar-logo logo-dark"
+            alt="One Martial Art">
+
+        <span class="sidebar-brand-caption">
+            MANAGEMENT SYSTEM
+        </span>
+
+    </a>
+
+    <div class="sidebar-section-label"
+         data-en="WORKSPACE"
+         data-zh="管理工作台">
+        WORKSPACE
+    </div>
+
+    <nav class="sidebar-navigation">
+
+        @foreach(config('management.navigation', []) as $item)
+
+            @can($item['permission'])
+
+                @if(\Illuminate\Support\Facades\Route::has($item['route']))
+
+                    <a href="{{ route($item['route']) }}"
+                       class="sidebar-link {{ request()->routeIs($item['route']) ? 'active' : '' }}"
+                       @if(request()->routeIs($item['route']))
+                           aria-current="page"
+                       @endif>
+
+                        <x-management.icon :name="$item['icon']" />
+
+                        <span data-en="{{ $item['label'] }}"
+                              data-zh="{{ $item['zh'] }}">
+                            {{ $item['label'] }}
+                        </span>
+
+                    </a>
+
+                @else
+
+                    <div class="sidebar-link unavailable"
+                         aria-disabled="true">
+
+                        <x-management.icon :name="$item['icon']" />
+
+                        <span data-en="{{ $item['label'] }}"
+                              data-zh="{{ $item['zh'] }}">
+                            {{ $item['label'] }}
+                        </span>
+
+                        <small class="coming-soon-label"
+                               data-en="Soon"
+                               data-zh="即将">
+                            Soon
+                        </small>
+
+                    </div>
+
+                @endif
+
+            @endcan
+
+        @endforeach
+
+    </nav>
+
+    <div class="sidebar-bottom">
+
+        <div class="sidebar-branch">
+
+            <span class="branch-indicator"></span>
+
+            <div>
+                <strong>One Martial Art</strong>
+                <small>Sungai Long</small>
+            </div>
+
+        </div>
+
+        <small class="sidebar-version">
+            1MA Digital · v0.1.0
+        </small>
+
+    </div>
+
+</aside>

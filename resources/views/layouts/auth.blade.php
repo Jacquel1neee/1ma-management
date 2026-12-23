@@ -29,10 +29,7 @@
     <main class="auth-container">
 
         <div class="auth-toolbar">
-            <button type="button" id="language-toggle"
-                    class="toolbar-button">
-                中文
-            </button>
+            <x-shared.language-selector variant="toolbar-button" />
 
             <button type="button" id="theme-toggle"
                     class="toolbar-button"

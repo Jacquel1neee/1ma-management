@@ -1,3 +1,5 @@
+@import "./language-selector.css";
+@import "./management.css";
 @import 'tailwindcss';
 
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
