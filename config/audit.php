@@ -7,6 +7,14 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'developer_business' => [
+            'actions' => ['accessed'],
+            'fields' => [
+                'developer_user_id',
+                'scope',
+                'status',
+            ],
+        ],
 
         'academy_invitation' => [
             'actions' => [

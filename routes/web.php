@@ -222,3 +222,5 @@ Route::middleware(['auth'])
 require __DIR__.'/academy-settings.php';
 
 require __DIR__.'/academy-ownership.php';
+
+require __DIR__.'/developer-business.php';

@@ -219,61 +219,101 @@ class AcademyDeveloperGrantService
         int $organizationId,
         string $permission
     ): bool {
+        return $this->effectiveGrant(
+            $developer,
+            $organizationId,
+            $permission
+        ) !== null;
+    }
+
+    public function effectiveGrant(
+        User $developer,
+        int $organizationId,
+        string $permission
+    ): ?AcademyDeveloperGrant {
         if (
             ! config('organization.authorization_enabled', false)
+            || $organizationId < 1
             || ! in_array(
                 $permission,
-                config('developer-business.scopes'),
+                config('developer-business.scopes', []),
                 true
             )
         ) {
-            return false;
+            return null;
         }
 
         $fresh = User::query()->find($developer->id);
 
         if (
             ! $fresh
-            || ! $fresh->is_active
-            || $fresh->must_change_password
-            || ! $fresh->isDeveloper()
+            || ! app(PlatformDeveloperAuthorization::class)
+                ->eligible($fresh)
         ) {
-            return false;
+            return null;
         }
 
         if (! Organization::query()
             ->whereKey($organizationId)
             ->where('is_active', true)
             ->exists()) {
-            return false;
+            return null;
         }
 
-        $grant = AcademyDeveloperGrant::query()
+        $grants = AcademyDeveloperGrant::query()
             ->where('organization_id', $organizationId)
             ->where('developer_user_id', $fresh->id)
             ->whereNull('revoked_at')
             ->where('expires_at', '>', now())
-            ->first();
+            ->limit(2)
+            ->get();
+
+        // Ambiguous overlapping grants must fail closed.
+        if ($grants->count() !== 1) {
+            return null;
+        }
+
+        $grant = $grants->first();
 
         if (
-            ! $grant
+            (int) $grant->granted_by === (int) $fresh->id
             || ! is_array($grant->permissions)
+            || ! array_is_list($grant->permissions)
             || ! in_array(
                 $permission,
                 $grant->permissions,
                 true
             )
         ) {
-            return false;
+            return null;
         }
 
-        return OrganizationMembership::query()
+        foreach ($grant->permissions as $scope) {
+            if (
+                ! is_string($scope)
+                || ! in_array(
+                    $scope,
+                    config('developer-business.scopes', []),
+                    true
+                )
+            ) {
+                return null;
+            }
+        }
+
+        $validIssuer = OrganizationMembership::query()
             ->where('organization_id', $organizationId)
             ->where('user_id', $grant->granted_by)
             ->where('is_active', true)
             ->whereHas('user', fn ($query) => $query
                 ->where('is_active', true)
-                ->where('must_change_password', false))
+                ->where('must_change_password', false)
+                ->whereDoesntHave(
+                    'roles',
+                    fn ($role) => $role
+                        ->where('name', 'developer')
+                        ->where('guard_name', 'web')
+                ))
             ->whereHas(
                 'assignedRoles.role',
                 fn ($query) => $query
@@ -281,5 +321,7 @@ class AcademyDeveloperGrantService
                     ->where('guard_name', 'web')
             )
             ->exists();
+
+        return $validIssuer ? $grant : null;
     }
 }
