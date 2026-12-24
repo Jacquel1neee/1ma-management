@@ -1,19 +1,47 @@
+@php
+    $academyBranding = app(\App\Services\AcademyBrandingService::class);
+    $brandingOrganization = $academyBranding->organization(request());
+    $academyLightLogo = $brandingOrganization
+        ? $academyBranding->logoUrl(request(), 'light')
+        : null;
+    $academyDarkLogo = $brandingOrganization
+        ? $academyBranding->logoUrl(request(), 'dark')
+        : null;
+@endphp
+
 <aside class="management-sidebar">
 
     <a href="{{ route('admin.dashboard') }}"
        class="sidebar-brand">
 
-        <img
+        @if(!$brandingOrganization)
+<img
             src="{{ asset('images/branding/logo-light-normalized.png') }}"
             class="sidebar-logo logo-light"
             alt="One Martial Art">
+@elseif($academyLightLogo)
+<img
+            src="{{ $academyLightLogo }}"
+            class="sidebar-logo logo-light"
+            alt="{{ $brandingOrganization->name }}">
+@endif
 
-        <img
+        @if(!$brandingOrganization)
+<img
             src="{{ asset('images/branding/logo-dark-normalized.png') }}"
             class="sidebar-logo logo-dark"
             alt="One Martial Art">
+@elseif($academyDarkLogo)
+<img
+            src="{{ $academyDarkLogo }}"
+            class="sidebar-logo logo-dark"
+            alt="{{ $brandingOrganization->name }}">
+@endif
 
-        <span class="sidebar-brand-caption">
+        @if($brandingOrganization)
+<strong>{{ $brandingOrganization->name }}</strong>
+@endif
+<span class="sidebar-brand-caption">
             MANAGEMENT SYSTEM
         </span>
 
@@ -26,6 +54,21 @@
     </div>
 
     <nav class="sidebar-navigation">
+            @if(
+                \Illuminate\Support\Facades\Route::has('academy.settings.show')
+                && auth()->check()
+                && app(\App\Services\AcademyOwnershipService::class)
+                    ->canManageOwnership(auth()->user())
+            )
+                <a href="{{ route('academy.settings.show') }}"
+                   class="sidebar-link">
+                    <span data-en="Academy Settings"
+                          data-zh="道馆设置">
+                        Academy Settings
+                    </span>
+                </a>
+            @endif
+
 
         @foreach(config('management.navigation', []) as $item)
 

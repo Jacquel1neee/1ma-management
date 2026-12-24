@@ -216,3 +216,7 @@ Route::middleware(['auth'])
             [PlatformContextController::class, 'leave']
         )->middleware('throttle:5,1')->name('leave');
     });
+
+// Academy settings remain unavailable until tenant authorization
+// has passed the production cutover checkpoint.
+require __DIR__.'/academy-settings.php';

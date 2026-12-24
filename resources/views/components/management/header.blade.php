@@ -1,24 +1,49 @@
+@php
+    $academyBranding = app(\App\Services\AcademyBrandingService::class);
+    $brandingOrganization = $academyBranding->organization(request());
+    $academyLightLogo = $brandingOrganization
+        ? $academyBranding->logoUrl(request(), 'light')
+        : null;
+    $academyDarkLogo = $brandingOrganization
+        ? $academyBranding->logoUrl(request(), 'dark')
+        : null;
+@endphp
+
 <header class="management-header">
 
     <div class="header-brand">
 
         <div class="mobile-header-brand">
 
-            <img
+            @if(!$brandingOrganization)
+<img
                 src="{{ asset('images/branding/logo-light-normalized.png') }}"
                 class="mobile-brand-logo logo-light"
                 alt="One Martial Art">
+@elseif($academyLightLogo)
+<img
+                src="{{ $academyLightLogo }}"
+                class="mobile-brand-logo logo-light"
+                alt="{{ $brandingOrganization->name }}">
+@endif
 
-            <img
+            @if(!$brandingOrganization)
+<img
                 src="{{ asset('images/branding/logo-dark-normalized.png') }}"
                 class="mobile-brand-logo logo-dark"
                 alt="One Martial Art">
+@elseif($academyDarkLogo)
+<img
+                src="{{ $academyDarkLogo }}"
+                class="mobile-brand-logo logo-dark"
+                alt="{{ $brandingOrganization->name }}">
+@endif
 
         </div>
 
         <div class="header-title">
 
-            <strong>1MA Digital</strong>
+            <strong>{{ $brandingOrganization?->name ?? '1MA Digital' }}</strong>
 
             <small data-en="Management Portal"
                    data-zh="管理后台">

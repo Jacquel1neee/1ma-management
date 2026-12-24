@@ -7,6 +7,39 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+
+        'academy_logo' => [
+            'actions' => ['updated'],
+            'fields' => ['logo_light', 'logo_dark'],
+        ],
+
+        'academy_settings' => [
+            'actions' => ['updated'],
+            'fields' => [
+                'tagline',
+                'primary_color',
+                'secondary_color',
+                'contact_email',
+                'contact_phone',
+                'whatsapp_number',
+                'address',
+            ],
+        ],
+
+        'academy_profile' => [
+            'actions' => ['updated'],
+            'fields' => ['name', 'locale'],
+        ],
+
+        'ownership' => [
+            'actions' => [
+                'owner_relinquished',
+            ],
+            'fields' => [
+                'owner',
+            ],
+        ],
+
         'family' => [
             'actions' => ['linked', 'updated', 'unlinked'],
             'fields' => [
