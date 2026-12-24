@@ -16,6 +16,12 @@ class OrganizationStaffDirectory
         string $role = '',
         string $status = ''
     ): array {
+        abort_unless(
+            $role === ''
+            || in_array($role, config('active-role.staff_roles', []), true),
+            422
+        );
+
         $base = $this->staff->query($organizationId);
 
         $active = fn ($query) => $query
@@ -92,6 +98,7 @@ class OrganizationStaffDirectory
                 ->pluck('role')
                 ->filter()
                 ->where('guard_name', 'web')
+                ->where('name', '!=', 'developer')
                 ->whereIn(
                     'name',
                     array_keys(config('active-role.roles', []))
@@ -106,8 +113,12 @@ class OrganizationStaffDirectory
                 'is_active' => $user->is_active
                     && $membership->is_active,
                 'is_protected' => $roles->pluck('name')
-                    ->intersect(['developer', 'owner'])
-                    ->isNotEmpty(),
+                    ->contains('owner')
+                    || $membership->assignedRoles
+                        ->pluck('role')
+                        ->filter()
+                        ->where('guard_name', 'web')
+                        ->contains('name', 'developer'),
                 'last_login_at' => null,
             ];
         });

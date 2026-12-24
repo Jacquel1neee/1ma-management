@@ -3,6 +3,7 @@
 namespace Tests\Feature\Management;
 
 use App\Models\Guardian;
+use App\Models\Organization;
 use App\Models\Student;
 use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
@@ -33,11 +34,13 @@ class FamilyManagementTest extends TestCase
         ]);
 
         $this->student->forceFill([
+            'organization_id' => Organization::query()->where('slug', config('organization.default_slug'))->sole()->id,
             'student_code' => '1MA-2025120001',
             'status' => 'active',
         ])->saveOrFail();
 
-        $this->guardian = Guardian::create([
+        $this->guardian = Guardian::forceCreate([
+            'organization_id' => Organization::query()->where('slug', config('organization.default_slug'))->sole()->id,
             'name' => 'Test Guardian',
             'phone' => '0120000000',
             'email' => 'guardian@example.test',
@@ -59,6 +62,7 @@ class FamilyManagementTest extends TestCase
         $this->student->guardians()->attach(
             $this->guardian->id,
             [
+                'organization_id' => $this->student->organization_id,
                 'relationship' => 'father',
                 'is_primary_contact' => true,
                 'is_emergency_contact' => true,
@@ -328,7 +332,8 @@ class FamilyManagementTest extends TestCase
         $this->loginAs('owner');
         $this->linkGuardian();
 
-        $second = Guardian::create([
+        $second = Guardian::forceCreate([
+            'organization_id' => Organization::query()->where('slug', config('organization.default_slug'))->sole()->id,
             'name' => 'Second Guardian',
             'phone' => '0130000000',
         ]);

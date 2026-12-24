@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Student;
 use App\Services\AcademyOrganizationContext;
 use App\Services\AuditLogService;
+use App\Services\OrganizationStudentCodeService;
 use App\Services\OrganizationWriteTransaction;
 use App\Services\StudentCodeService;
 use Illuminate\Database\Eloquent\Builder;
@@ -78,34 +79,48 @@ class StudentController extends Controller
     {
         Gate::authorize('students.create');
 
-        abort_if(
-            config('organization.authorization_enabled', false),
-            403
-        );
+        $this->assertWriteContext($request);
 
         $data = $this->validated($request);
 
-        DB::transaction(function () use ($request, $data, $audit) {
-            $student = new Student($data);
+        $this->writeTransaction(
+            $request,
+            'students.create',
+            function () use ($request, $data, $audit) {
+                $student = new Student($data);
 
-            $student->forceFill([
-                'student_code' => app(StudentCodeService::class)->next($data['joined_at']),
-                'created_by' => $request->user()->id,
-                'status' => 'active',
-            ]);
+                $organization = app(AcademyOrganizationContext::class)
+                    ->organization($request);
 
-            $student->saveOrFail();
+                $organizationId = (int) $organization->id;
 
-            $audit->record(
-                'students',
-                'created',
-                $request->user(),
-                $student,
-                [],
-                $this->snapshot($student),
-                $request
-            );
-        });
+                $code = config('organization.authorization_enabled', false)
+                    ? app(OrganizationStudentCodeService::class)
+                        ->next($organizationId, $data['joined_at'])
+                    : app(StudentCodeService::class)
+                        ->next($data['joined_at']);
+
+                $student->forceFill([
+                    'organization_id' => $organizationId,
+                    'student_code' => $code,
+                    'created_by' => $request->user()->id,
+                    'status' => 'active',
+                ]);
+
+                $student->saveOrFail();
+
+                $audit->record(
+                    module: 'students',
+                    action: 'created',
+                    actor: $request->user(),
+                    subject: $student,
+                    oldValues: [],
+                    newValues: $this->snapshot($student),
+                    request: $request,
+                    organizationId: $organizationId
+                );
+            }
+        );
 
         return redirect()->route('admin.students.index')
             ->with('student_saved', true);
@@ -212,12 +227,8 @@ class StudentController extends Controller
     private function studentQuery(
         Request $request
     ): Builder {
-        if (config('organization.authorization_enabled', false)) {
-            return app(AcademyOrganizationContext::class)
-                ->students($request);
-        }
-
-        return Student::query();
+        return app(AcademyOrganizationContext::class)
+            ->students($request);
     }
 
     private function assertWriteContext(Request $request): void

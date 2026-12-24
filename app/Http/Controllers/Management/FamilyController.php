@@ -5,8 +5,14 @@ namespace App\Http\Controllers\Management;
 use App\Http\Controllers\Controller;
 use App\Models\Guardian;
 use App\Models\Student;
+use App\Services\AcademyOrganizationContext;
 use App\Services\ActiveRoleAuthorization;
 use App\Services\AuditLogService;
+use App\Services\OrganizationWriteTransaction;
+use Closure;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -42,6 +48,9 @@ class FamilyController extends Controller
     {
         $this->authorizeView($request);
 
+        $student = $this->studentQuery($request)
+            ->findOrFail($student->id);
+
         $canManage = app(ActiveRoleAuthorization::class)
             ->isManagement($request->user())
             && $request->user()->can('students.update');
@@ -50,14 +59,17 @@ class FamilyController extends Controller
             'search' => ['nullable', 'string', 'max:100'],
         ]);
 
-        $student->load('guardians');
+        $student->setRelation(
+            'guardians',
+            $this->familyRelation($request, $student)->get()
+        );
 
         $search = trim($filters['search'] ?? '');
 
         $available = collect();
 
         if ($canManage && $search !== '') {
-            $available = Guardian::query()
+            $available = $this->guardianQuery($request)
                 ->where('is_active', true)
                 ->whereNotIn(
                     'id',
@@ -86,6 +98,11 @@ class FamilyController extends Controller
         AuditLogService $audit
     ) {
         $this->authorizeManagement($request);
+
+        $this->assertWriteContext($request);
+
+        $student = $this->studentQuery($request)
+            ->findOrFail($student->id);
 
         $data = $request->validate([
             'mode' => ['required', Rule::in(['new', 'existing'])],
@@ -116,28 +133,34 @@ class FamilyController extends Controller
             'is_emergency_contact' => ['sometimes', 'boolean'],
         ]);
 
-        DB::transaction(function () use (
+        $this->writeTransaction($request, function () use (
             $request, $student, $data, $audit
         ) {
-            $student = Student::query()
+            $student = $this->studentQuery($request)
                 ->lockForUpdate()
                 ->findOrFail($student->id);
 
             if ($data['mode'] === 'existing') {
-                $guardian = Guardian::query()
+                $guardian = $this->guardianQuery($request)
                     ->where('is_active', true)
                     ->lockForUpdate()
                     ->findOrFail($data['guardian_id']);
             } else {
-                $guardian = Guardian::create([
+                $guardian = new Guardian([
                     'name' => trim($data['name']),
                     'chinese_name' => $data['chinese_name'] ?? null,
                     'phone' => trim($data['phone']),
                     'email' => $data['email'] ?? null,
                 ]);
+
+                $guardian->forceFill([
+                    'organization_id' => app(
+                        AcademyOrganizationContext::class
+                    )->id($request),
+                ])->saveOrFail();
             }
 
-            if ($student->guardians()
+            if ($this->familyRelation($request, $student)
                 ->where('guardians.id', $guardian->id)
                 ->exists()) {
                 throw ValidationException::withMessages([
@@ -148,8 +171,7 @@ class FamilyController extends Controller
             $primary = $request->boolean('is_primary_contact');
 
             if ($primary) {
-                DB::table('guardian_student')
-                    ->where('student_id', $student->id)
+                $this->pivotQuery($request, $student)
                     ->update([
                         'is_primary_contact' => false,
                         'updated_at' => now(),
@@ -163,7 +185,14 @@ class FamilyController extends Controller
                 'portal_access_enabled' => false,
             ];
 
-            $student->guardians()->attach($guardian->id, $pivot);
+            $this->familyRelation($request, $student)->attach(
+                $guardian->id,
+                array_merge($pivot, [
+                    'organization_id' => app(
+                        AcademyOrganizationContext::class
+                    )->id($request),
+                ])
+            );
 
             $audit->record(
                 'family',
@@ -192,6 +221,11 @@ class FamilyController extends Controller
     ) {
         $this->authorizeManagement($request);
 
+        $this->assertWriteContext($request);
+
+        $student = $this->studentQuery($request)
+            ->findOrFail($student->id);
+
         $data = $request->validate([
             'relationship' => [
                 'required',
@@ -201,14 +235,14 @@ class FamilyController extends Controller
             'is_emergency_contact' => ['sometimes', 'boolean'],
         ]);
 
-        DB::transaction(function () use (
+        $this->writeTransaction($request, function () use (
             $request, $student, $guardian, $data, $audit
         ) {
-            $student = Student::query()
+            $student = $this->studentQuery($request)
                 ->lockForUpdate()
                 ->findOrFail($student->id);
 
-            $linked = $student->guardians()
+            $linked = $this->familyRelation($request, $student)
                 ->where('guardians.id', $guardian->id)
                 ->firstOrFail();
 
@@ -223,8 +257,7 @@ class FamilyController extends Controller
             $primary = $request->boolean('is_primary_contact');
 
             if ($primary) {
-                DB::table('guardian_student')
-                    ->where('student_id', $student->id)
+                $this->pivotQuery($request, $student)
                     ->update([
                         'is_primary_contact' => false,
                         'updated_at' => now(),
@@ -237,7 +270,7 @@ class FamilyController extends Controller
                 'is_emergency_contact' => $request->boolean('is_emergency_contact'),
             ];
 
-            $student->guardians()
+            $this->familyRelation($request, $student)
                 ->updateExistingPivot($guardian->id, $changes);
 
             $audit->record(
@@ -264,18 +297,23 @@ class FamilyController extends Controller
     ) {
         $this->authorizeManagement($request);
 
+        $this->assertWriteContext($request);
+
+        $student = $this->studentQuery($request)
+            ->findOrFail($student->id);
+
         $request->validate([
             'confirm_unlink' => ['required', 'accepted'],
         ]);
 
-        DB::transaction(function () use (
+        $this->writeTransaction($request, function () use (
             $request, $student, $guardian, $audit
         ) {
-            $student = Student::query()
+            $student = $this->studentQuery($request)
                 ->lockForUpdate()
                 ->findOrFail($student->id);
 
-            $linked = $student->guardians()
+            $linked = $this->familyRelation($request, $student)
                 ->where('guardians.id', $guardian->id)
                 ->firstOrFail();
 
@@ -288,7 +326,7 @@ class FamilyController extends Controller
                 'portal_access_enabled' => (bool) $linked->pivot->portal_access_enabled,
             ];
 
-            $student->guardians()->detach($guardian->id);
+            $this->familyRelation($request, $student)->detach($guardian->id);
 
             $audit->record(
                 'family',
@@ -304,5 +342,103 @@ class FamilyController extends Controller
         return redirect()
             ->route('admin.students.family.index', $student)
             ->with('family_saved', true);
+    }
+
+    private function studentQuery(Request $request): Builder
+    {
+        return app(AcademyOrganizationContext::class)
+            ->students($request);
+    }
+
+    private function guardianQuery(Request $request): Builder
+    {
+        return app(AcademyOrganizationContext::class)
+            ->guardians($request);
+    }
+
+    private function familyRelation(
+        Request $request,
+        Student $student
+    ): BelongsToMany {
+        $organizationId = app(
+            AcademyOrganizationContext::class
+        )->id($request);
+
+        abort_unless(
+            (int) $student->organization_id === $organizationId,
+            403
+        );
+
+        return $student->guardians()
+            ->where('guardians.organization_id', $organizationId)
+            ->wherePivot('organization_id', $organizationId);
+    }
+
+    private function pivotQuery(
+        Request $request,
+        Student $student
+    ): QueryBuilder {
+        $organizationId = app(
+            AcademyOrganizationContext::class
+        )->id($request);
+
+        abort_unless(
+            (int) $student->organization_id === $organizationId,
+            403
+        );
+
+        return DB::table('guardian_student')
+            ->where('student_id', $student->id)
+            ->where('organization_id', $organizationId)
+            ->whereIn(
+                'guardian_id',
+                Guardian::query()
+                    ->forOrganization($organizationId)
+                    ->select('id')
+            );
+    }
+
+    private function assertWriteContext(Request $request): void
+    {
+        app(AcademyOrganizationContext::class)
+            ->assertWriteContext($request);
+    }
+
+    private function writeTransaction(
+        Request $request,
+        Closure $operation
+    ): mixed {
+        if (! config('organization.authorization_enabled', false)) {
+            return DB::transaction($operation);
+        }
+
+        return app(OrganizationWriteTransaction::class)->run(
+            $request->user(),
+            function ($organization, $freshActor) use (
+                $request,
+                $operation
+            ) {
+                abort_unless(
+                    app(ActiveRoleAuthorization::class)
+                        ->isManagement($freshActor),
+                    403
+                );
+
+                Gate::forUser($freshActor)
+                    ->authorize('students.view');
+
+                Gate::forUser($freshActor)
+                    ->authorize('students.update');
+
+                abort_unless(
+                    app(AcademyOrganizationContext::class)
+                        ->assertWriteContext($request)
+                        === (int) $organization->id,
+                    403
+                );
+
+                return $operation();
+            }
+        );
     }
 }

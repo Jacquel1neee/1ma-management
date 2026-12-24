@@ -40,6 +40,7 @@ class OrganizationPermissionSyncService
 
         $roles = $fresh->roles()
             ->where('guard_name', 'web')
+            ->where('name', '!=', 'developer')
             ->get();
 
         $membership = OrganizationMembership::query()

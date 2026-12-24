@@ -17,6 +17,7 @@ class OrganizationStaffService
             ->whereHas('organization', fn ($query) => $query->where('is_active', true)
             )
             ->whereHas('assignedRoles.role', fn ($query) => $query->where('guard_name', 'web')
+                ->where('name', '!=', 'developer')
                 ->whereIn(
                     'name',
                     config('active-role.staff_roles', [])
@@ -52,6 +53,7 @@ class OrganizationStaffService
             ->pluck('role')
             ->filter()
             ->where('guard_name', 'web')
+            ->where('name', '!=', 'developer')
             ->whereIn(
                 'name',
                 array_keys(config('active-role.roles', []))
@@ -74,6 +76,10 @@ class OrganizationStaffService
         User $user,
         string $role
     ): ?OrganizationUserRole {
+        if ($role === 'developer') {
+            return null;
+        }
+
         $membership = $this->membership(
             $organizationId,
             $user
@@ -105,6 +111,7 @@ class OrganizationStaffService
 
         $assignments = $membership->assignedRoles()
             ->whereHas('role', fn ($query) => $query->where('guard_name', 'web')
+                ->where('name', '!=', 'developer')
                 ->whereIn(
                     'name',
                     array_keys(config('active-role.roles', []))

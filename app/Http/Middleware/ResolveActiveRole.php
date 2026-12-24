@@ -19,6 +19,16 @@ class ResolveActiveRole
         Request $request,
         Closure $next
     ): Response {
+
+        if (
+            $request->hasSession()
+            && $request->session()->exists(
+                config('platform.session_key')
+            )
+        ) {
+            return $next($request);
+        }
+
         $request->attributes->set(
             'active_role',
             null

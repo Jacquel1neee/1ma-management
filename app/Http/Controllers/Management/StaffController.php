@@ -21,12 +21,7 @@ class StaffController extends Controller
             403
         );
 
-        $roles = [
-            'developer',
-            'owner',
-            'admin',
-            'coach',
-        ];
+        $roles = config('active-role.staff_roles', []);
 
         $validated = $request->validate([
             'search' => ['nullable', 'string', 'max:100'],

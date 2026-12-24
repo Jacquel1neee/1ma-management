@@ -92,7 +92,7 @@ class StaffCreationTest extends TestCase
 
     public function test_temporary_password_is_securely_hashed(): void
     {
-        $actor = $this->account('developer');
+        $actor = $this->account('admin');
 
         $result = $this->service()->create(
             $actor,
@@ -207,7 +207,7 @@ class StaffCreationTest extends TestCase
 
     public function test_protected_roles_cannot_be_created(): void
     {
-        $actor = $this->account('developer');
+        $actor = $this->account('owner');
 
         foreach (['owner', 'developer'] as $role) {
 

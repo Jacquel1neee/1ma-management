@@ -152,6 +152,7 @@
                 <form method="POST"
                       action="{{ route('admin.students.family.update', [$student, $guardian]) }}">
                     @csrf
+                    <x-management.organization-context />
                     @method('PATCH')
 
                     @include('management.students.family-fields', [
@@ -171,6 +172,7 @@
                       action="{{ route('admin.students.family.destroy', [$student, $guardian]) }}"
                       class="family-unlink">
                     @csrf
+                    <x-management.organization-context />
                     @method('DELETE')
 
                     <label class="family-check">
@@ -219,6 +221,7 @@
                 <form method="POST"
                       action="{{ route('admin.students.family.store', $student) }}">
                     @csrf
+                    <x-management.organization-context />
 
                     <input type="hidden" name="mode" value="existing">
 
@@ -268,6 +271,7 @@
         <form method="POST"
               action="{{ route('admin.students.family.store', $student) }}">
             @csrf
+            <x-management.organization-context />
 
             <input type="hidden" name="mode" value="new">
 

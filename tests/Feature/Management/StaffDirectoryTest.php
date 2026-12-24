@@ -38,7 +38,7 @@ class StaffDirectoryTest extends TestCase
 
     public function test_management_roles_can_access_directory(): void
     {
-        foreach (['developer', 'owner', 'admin'] as $role) {
+        foreach (['owner', 'admin'] as $role) {
             $account = $this->account($role);
             $this->activateRole($account);
             $this
@@ -138,6 +138,68 @@ class StaffDirectoryTest extends TestCase
                 ->pluck('id')
                 ->all()
         );
+    }
+
+    public function test_developer_only_account_is_excluded_from_directory(): void
+    {
+        $admin = $this->account('admin');
+        $developer = $this->account('developer');
+
+        $response = $this->actingAs($admin)
+            ->get('/admin/staff')
+            ->assertOk();
+
+        $this->assertSame(
+            [$admin->id],
+            $response->viewData('staff')
+                ->getCollection()
+                ->pluck('id')
+                ->all()
+        );
+
+        $this->assertSame(
+            1,
+            $response->viewData('statistics')['total']
+        );
+
+        $this->assertNotContains(
+            'developer',
+            $response->viewData('roles')
+        );
+
+        $this->assertTrue($developer->fresh()->isDeveloper());
+    }
+
+    public function test_developer_is_not_a_valid_directory_role_filter(): void
+    {
+        $admin = $this->account('admin');
+
+        $this->actingAs($admin)
+            ->getJson('/admin/staff?role=developer')
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('role');
+    }
+
+    public function test_developer_with_coach_role_remains_in_directory(): void
+    {
+        $admin = $this->account('admin');
+        $developer = $this->account('developer');
+        $developer->assignRole('coach');
+
+        $response = $this->actingAs($admin)
+            ->get('/admin/staff?role=coach')
+            ->assertOk();
+
+        $this->assertSame(
+            [$developer->id],
+            $response->viewData('staff')
+                ->getCollection()
+                ->pluck('id')
+                ->all()
+        );
+
+        $this->assertTrue($developer->fresh()->isDeveloper());
+        $this->assertTrue($developer->fresh()->hasRole('coach'));
     }
 
     public function test_staff_statistics_are_correct(): void

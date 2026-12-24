@@ -68,7 +68,7 @@ class StaffAuthorizationTest extends TestCase
 
     public function test_management_roles_can_view_staff(): void
     {
-        foreach (['developer', 'owner', 'admin'] as $role) {
+        foreach (['owner', 'admin'] as $role) {
             $actor = $this->account($role);
 
             $this->assertTrue(
@@ -147,7 +147,7 @@ class StaffAuthorizationTest extends TestCase
 
     public function test_management_can_create_coach_and_admin(): void
     {
-        foreach (['developer', 'owner', 'admin'] as $role) {
+        foreach (['owner', 'admin'] as $role) {
             $actor = $this->account($role);
 
             $this->assertTrue(
@@ -246,13 +246,13 @@ class StaffAuthorizationTest extends TestCase
         );
     }
 
-    public function test_developer_can_update_owner(): void
+    public function test_developer_cannot_update_owner(): void
     {
         $developer = $this->account('developer');
 
         $owner = $this->account('owner');
 
-        $this->assertTrue(
+        $this->assertFalse(
             $this->allowed($developer, 'update', [$owner])
         );
     }
@@ -352,6 +352,11 @@ class StaffAuthorizationTest extends TestCase
 
         $owner = $this->account('owner');
 
+        $this->assertTrue(
+            app(StaffAuthorizationService::class)
+                ->isLastActiveOwner($owner)
+        );
+
         $this->assertFalse(
             $this->allowed(
                 $developer,
@@ -371,6 +376,11 @@ class StaffAuthorizationTest extends TestCase
             'is_active' => false,
         ]);
 
+        $this->assertTrue(
+            app(StaffAuthorizationService::class)
+                ->isLastActiveOwner($owner)
+        );
+
         $this->assertFalse(
             $this->allowed(
                 $developer,
@@ -380,7 +390,7 @@ class StaffAuthorizationTest extends TestCase
         );
     }
 
-    public function test_owner_can_be_deactivated_when_another_active_owner_exists(): void
+    public function test_developer_cannot_deactivate_owner_even_with_multiple_owners(): void
     {
         $developer = $this->account('developer');
 
@@ -388,7 +398,12 @@ class StaffAuthorizationTest extends TestCase
 
         $this->account('owner');
 
-        $this->assertTrue(
+        $this->assertFalse(
+            app(StaffAuthorizationService::class)
+                ->isLastActiveOwner($owner)
+        );
+
+        $this->assertFalse(
             $this->allowed(
                 $developer,
                 'change-status',
@@ -397,7 +412,7 @@ class StaffAuthorizationTest extends TestCase
         );
     }
 
-    public function test_inactive_owner_can_be_reactivated_by_developer(): void
+    public function test_inactive_owner_cannot_be_reactivated_by_developer(): void
     {
         $developer = $this->account('developer');
 
@@ -405,7 +420,7 @@ class StaffAuthorizationTest extends TestCase
             'is_active' => false,
         ]);
 
-        $this->assertTrue(
+        $this->assertFalse(
             $this->allowed(
                 $developer,
                 'change-status',
@@ -418,7 +433,7 @@ class StaffAuthorizationTest extends TestCase
     {
         $coach = $this->account('coach');
 
-        foreach (['developer', 'owner', 'admin'] as $role) {
+        foreach (['owner', 'admin'] as $role) {
             $actor = $this->account($role);
 
             foreach (['payments.approve', 'payroll.view-all'] as $permission) {

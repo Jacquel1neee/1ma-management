@@ -120,7 +120,7 @@ class ActiveRoleGateTest extends TestCase
             ->assertJsonPath('payment_approve', false);
     }
 
-    public function test_developer_can_access_management_permissions(): void
+    public function test_developer_cannot_access_management_permissions(): void
     {
         $user = $this->account([
             'developer',
@@ -133,10 +133,10 @@ class ActiveRoleGateTest extends TestCase
             )
             ->getJson('/__test/active-gate')
             ->assertOk()
-            ->assertJsonPath('dashboard', true)
-            ->assertJsonPath('staff', true)
-            ->assertJsonPath('payroll_all', true)
-            ->assertJsonPath('payment_approve', true);
+            ->assertJsonPath('dashboard', false)
+            ->assertJsonPath('staff', false)
+            ->assertJsonPath('payroll_all', false)
+            ->assertJsonPath('payment_approve', false);
     }
 
     public function test_parent_cannot_inherit_staff_permissions(): void

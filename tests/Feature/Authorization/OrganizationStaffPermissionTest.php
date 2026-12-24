@@ -355,7 +355,7 @@ class OrganizationStaffPermissionTest extends TestCase
 
         $this->change(
             $target, 'grant', 'payroll.view-all', 'developer'
-        )->assertForbidden();
+        )->assertNotFound();
     }
 
     public function test_grant_is_role_specific(): void

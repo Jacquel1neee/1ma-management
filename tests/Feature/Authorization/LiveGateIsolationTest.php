@@ -67,7 +67,7 @@ class LiveGateIsolationTest extends TestCase
 
     public function test_switching_changes_actual_gate_permissions(): void
     {
-        $user = $this->account(['developer', 'coach']);
+        $user = $this->account(['developer', 'admin', 'coach']);
 
         $this->actingAs($user)
             ->postJson('/account/switch-role', [
@@ -79,6 +79,19 @@ class LiveGateIsolationTest extends TestCase
         $this->getJson('/__test/live-gate')
             ->assertOk()
             ->assertJsonPath('role', 'developer')
+            ->assertJsonPath('staff', false)
+            ->assertJsonPath('payroll_all', false);
+
+        $this->get('/admin/staff')->assertForbidden();
+
+        $this->postJson('/account/switch-role', [
+            'role' => 'admin',
+            'password' => 'TestingPassword123!',
+        ])->assertOk();
+
+        $this->getJson('/__test/live-gate')
+            ->assertOk()
+            ->assertJsonPath('role', 'admin')
             ->assertJsonPath('staff', true)
             ->assertJsonPath('payroll_all', true);
 

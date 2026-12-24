@@ -7,6 +7,7 @@ use App\Models\OrganizationMembership;
 use App\Models\OrganizationRolePermission;
 use App\Models\OrganizationUserRole;
 use App\Models\User;
+use App\Services\OrganizationStaffService;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Gate;
@@ -273,20 +274,30 @@ class OrganizationStaffPolicyTest extends TestCase
 
         $this->staff($this->b, 'owner');
 
+        $this->assertTrue(
+            app(OrganizationStaffService::class)
+                ->isLastActiveOwner($this->a->id, $owner)
+        );
+
         $this->inspect($developer, $owner, 'developer')
-            ->assertJsonPath('update', true)
+            ->assertJsonPath('update', false)
             ->assertJsonPath('deactivate', false);
     }
 
-    public function test_second_local_owner_allows_deactivation(): void
+    public function test_second_local_owner_does_not_authorize_developer(): void
     {
         $developer = $this->staff($this->a, 'developer');
         $owner = $this->staff($this->a, 'owner');
 
         $this->staff($this->a, 'owner');
 
+        $this->assertFalse(
+            app(OrganizationStaffService::class)
+                ->isLastActiveOwner($this->a->id, $owner)
+        );
+
         $this->inspect($developer, $owner, 'developer')
-            ->assertJsonPath('deactivate', true);
+            ->assertJsonPath('deactivate', false);
     }
 
     public function test_external_custom_permission_cannot_be_revoked(): void

@@ -31,7 +31,8 @@ class OrganizationContext
                                 ->whereIn(
                                     'name',
                                     array_keys(config('active-role.roles'))
-                                );
+                                )
+                                ->where('name', '!=', 'developer');
                         });
                     });
             })
@@ -59,6 +60,10 @@ class OrganizationContext
         User $user,
         Session $session
     ): ?OrganizationMembership {
+        if ($session->exists(config('platform.session_key'))) {
+            return null;
+        }
+
         $organizations = $this->availableOrganizations($user);
 
         if (! $session->exists(self::SESSION_KEY)) {
@@ -93,6 +98,11 @@ class OrganizationContext
         Session $session,
         int $organizationId
     ): void {
+        abort_if(
+            $session->exists(config('platform.session_key')),
+            403
+        );
+
         abort_unless(
             config('organization.switching_enabled', false),
             403
@@ -129,6 +139,7 @@ class OrganizationContext
             ->pluck('role')
             ->filter(fn ($role) => $role
                 && $role->guard_name === 'web'
+                && $role->name !== 'developer'
                 && array_key_exists(
                     $role->name,
                     config('active-role.roles')
@@ -144,6 +155,10 @@ class OrganizationContext
         int $organizationId,
         string $roleName
     ): Collection {
+        if ($roleName === 'developer') {
+            return collect();
+        }
+
         $membership = $this->membership($user, $organizationId);
 
         if (

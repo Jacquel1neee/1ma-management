@@ -181,7 +181,7 @@ class ActiveRoleContextTest extends TestCase
         ]);
 
         $this->assertCount(
-            77,
+            0,
             $this->context()->effectivePermissions(
                 $user,
                 $this->sessionFor($user, 'developer')

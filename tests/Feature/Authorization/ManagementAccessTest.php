@@ -28,7 +28,6 @@ class ManagementAccessTest extends TestCase
     public function test_staff_roles_can_access_admin_panel(): void
     {
         foreach ([
-            'developer',
             'owner',
             'admin',
             'coach',

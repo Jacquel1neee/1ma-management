@@ -84,7 +84,6 @@ class User extends Authenticatable
     public function isStaff(): bool
     {
         return $this->hasAnyRole([
-            'developer',
             'owner',
             'admin',
             'coach',
@@ -104,7 +103,6 @@ class User extends Authenticatable
     public function isManagement(): bool
     {
         return $this->hasAnyRole([
-            'developer',
             'owner',
             'admin',
         ]);

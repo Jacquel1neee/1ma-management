@@ -19,6 +19,7 @@ class ActiveRoleAuthorization
         if (
             ! $request instanceof Request
             || ! $request->hasSession()
+            || $request->session()->exists(config('platform.session_key'))
             || ! $request->attributes->has('active_role')
         ) {
             return null;
@@ -66,7 +67,7 @@ class ActiveRoleAuthorization
     {
         $role = $this->role($user);
 
-        if ($role === null) {
+        if ($role === null || $role === 'developer') {
             return collect();
         }
 
@@ -116,7 +117,6 @@ class ActiveRoleAuthorization
     public function isStaff(User $user): bool
     {
         return $this->hasAnyRole($user, [
-            'developer',
             'owner',
             'admin',
             'coach',
@@ -126,7 +126,6 @@ class ActiveRoleAuthorization
     public function isManagement(User $user): bool
     {
         return $this->hasAnyRole($user, [
-            'developer',
             'owner',
             'admin',
         ]);

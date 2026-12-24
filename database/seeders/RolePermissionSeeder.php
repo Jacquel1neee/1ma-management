@@ -110,7 +110,7 @@ class RolePermissionSeeder extends Seeder
         ];
 
         $roles = [
-            'developer' => $permissions,
+            'developer' => [],
 
             'owner' => $permissions,
 

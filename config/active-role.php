@@ -65,14 +65,12 @@ return [
     ],
 
     'staff_roles' => [
-        'developer',
         'owner',
         'admin',
         'coach',
     ],
 
     'management_roles' => [
-        'developer',
         'owner',
         'admin',
     ],

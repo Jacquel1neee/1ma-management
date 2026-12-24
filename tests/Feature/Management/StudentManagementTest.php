@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Management;
 
+use App\Models\Organization;
 use App\Models\Student;
 use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
@@ -52,6 +53,9 @@ class StudentManagementTest extends TestCase
         $student = new Student($this->payload());
 
         $student->forceFill(array_replace([
+            'organization_id' => Organization::query()
+                ->where('slug', config('organization.default_slug'))
+                ->sole()->id,
             'student_code' => '1MA-'.Str::ulid(),
             'status' => 'active',
         ], $overrides));

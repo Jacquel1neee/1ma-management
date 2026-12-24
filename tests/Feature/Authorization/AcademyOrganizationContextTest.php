@@ -10,6 +10,7 @@ use App\Models\Student;
 use App\Models\User;
 use App\Services\AcademyOrganizationContext;
 use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -283,23 +284,24 @@ class AcademyOrganizationContextTest extends TestCase
             ->assertForbidden();
     }
 
-    public function test_unassigned_records_are_not_exposed(): void
+    public function test_student_cannot_have_null_organization(): void
     {
+        $this->expectException(QueryException::class);
+        $this->expectExceptionMessage('NOT NULL');
+
         $this->localStudent->forceFill([
             'organization_id' => null,
         ])->saveOrFail();
+    }
+
+    public function test_guardian_cannot_have_null_organization(): void
+    {
+        $this->expectException(QueryException::class);
+        $this->expectExceptionMessage('NOT NULL');
 
         $this->localGuardian->forceFill([
             'organization_id' => null,
         ])->saveOrFail();
-
-        $this->getJson('/_test/academy-context')
-            ->assertOk()
-            ->assertExactJson([
-                'organization_id' => $this->local->id,
-                'students' => [],
-                'guardians' => [],
-            ]);
     }
 
     public function test_legacy_mode_rejects_multiple_organizations(): void

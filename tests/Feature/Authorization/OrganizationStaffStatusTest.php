@@ -226,7 +226,7 @@ class OrganizationStaffStatusTest extends TestCase
 
         $this->assign($target, $this->local, 'developer');
 
-        $this->change($target, false)->assertForbidden();
+        $this->change($target, false)->assertNotFound();
 
         $this->assertTrue(
             $this->membership($target, $this->local)->is_active

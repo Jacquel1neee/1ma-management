@@ -17,6 +17,23 @@ class ActiveRoleGate
         User $user,
         string $ability
     ): ?bool {
+        $request = app('request');
+
+        if (
+            $request->hasSession()
+            && $request->session()->exists(config('platform.session_key'))
+        ) {
+            return false;
+        }
+
+        if ($this->authorization->role($user) === 'developer') {
+            return false;
+        }
+
+        if (str_starts_with($ability, 'platform.')) {
+            return false;
+        }
+
         $isPermission = Permission::query()
             ->where('guard_name', 'web')
             ->where('name', $ability)

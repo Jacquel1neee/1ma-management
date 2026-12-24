@@ -54,6 +54,11 @@ class ActiveRoleContext
         User $user,
         Session $session
     ): ?string {
+
+        if ($session->exists(config('platform.session_key'))) {
+            return null;
+        }
+
         if (
             ! $user->isActive()
             || $user->must_change_password
@@ -90,6 +95,7 @@ class ActiveRoleContext
             ! $user->isActive()
             || $user->must_change_password
             || $role === null
+            || $role === 'developer'
         ) {
             return collect();
         }

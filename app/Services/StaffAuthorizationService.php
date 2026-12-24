@@ -116,11 +116,7 @@ class StaffAuthorizationService
             return false;
         }
 
-        if (
-            $target->isOwner()
-            && ! $this->authorization
-                ->hasRole($actor, 'developer')
-        ) {
+        if ($target->isOwner()) {
             return false;
         }
 

@@ -88,7 +88,7 @@ class ActiveRoleAuthorizationTest extends TestCase
             ->assertJsonPath('payroll_own', true);
     }
 
-    public function test_developer_context_has_full_permissions(): void
+    public function test_developer_context_has_no_business_permissions(): void
     {
         $user = $this->account([
             'developer',
@@ -100,10 +100,10 @@ class ActiveRoleAuthorizationTest extends TestCase
             ->getJson('/__test/authorization')
             ->assertOk()
             ->assertJsonPath('role', 'developer')
-            ->assertJsonPath('permission_count', 77)
-            ->assertJsonPath('management', true)
+            ->assertJsonPath('permission_count', 0)
+            ->assertJsonPath('management', false)
             ->assertJsonPath('rank', 400)
-            ->assertJsonPath('payroll_all', true);
+            ->assertJsonPath('payroll_all', false);
     }
 
     public function test_parent_context_is_not_staff(): void

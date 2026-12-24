@@ -33,6 +33,12 @@ class RoleSwitchController extends Controller
 
         $roles = $this->availableRoles($user, $request);
 
+        if (config('platform.monitoring_enabled', false)) {
+            $roles = $roles
+                ->reject(fn ($role) => $role === 'developer')
+                ->values();
+        }
+
         return response()->json([
             'active_role' => $this->currentRole($user, $request),
             'available_roles' => $roles
@@ -73,6 +79,12 @@ class RoleSwitchController extends Controller
         ]);
 
         $role = $validated['role'];
+
+        abort_if(
+            config('platform.monitoring_enabled', false)
+            && $role === 'developer',
+            403
+        );
 
         $user = DB::transaction(function () use (
             $request,

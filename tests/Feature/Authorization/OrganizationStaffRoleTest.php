@@ -318,7 +318,7 @@ class OrganizationStaffRoleTest extends TestCase
 
         $this->assign($target, $this->local, 'developer');
 
-        $this->change($target)->assertForbidden();
+        $this->change($target)->assertNotFound();
     }
 
     public function test_duplicate_assignment_is_idempotent(): void

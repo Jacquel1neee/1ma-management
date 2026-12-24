@@ -112,13 +112,7 @@ class OrganizationStaffAuthorization
             return false;
         }
 
-        if (
-            $roles->contains('owner')
-            && ! $this->authorization->hasRole(
-                $actor,
-                'developer'
-            )
-        ) {
+        if ($roles->contains('owner')) {
             return false;
         }
 

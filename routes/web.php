@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Auth\ForcePasswordChangeController;
+use App\Http\Controllers\Auth\OrganizationSwitchController;
 use App\Http\Controllers\Auth\RoleSwitchController;
 use App\Http\Controllers\Management\FamilyController;
 use App\Http\Controllers\Management\StaffController;
@@ -10,6 +11,7 @@ use App\Http\Controllers\Management\StaffPasswordController;
 use App\Http\Controllers\Management\StaffPermissionController;
 use App\Http\Controllers\Management\StaffRoleController;
 use App\Http\Controllers\Management\StudentController;
+use App\Http\Controllers\PlatformContextController;
 use App\Http\Middleware\EnsureStaffRole;
 use App\Services\ActiveRoleAuthorization;
 use Illuminate\Support\Facades\Route;
@@ -178,19 +180,39 @@ Route::middleware('auth')->group(function () {
 
 });
 
-
 // Step 9.6B: Organization context and switching.
-\Illuminate\Support\Facades\Route::middleware(['auth'])
+Route::middleware(['auth'])
     ->prefix('organizations')
     ->name('organizations.')
     ->group(function () {
-        \Illuminate\Support\Facades\Route::get(
+        Route::get(
             '/',
-            [\App\Http\Controllers\Auth\OrganizationSwitchController::class, 'index']
+            [OrganizationSwitchController::class, 'index']
         )->name('index');
 
-        \Illuminate\Support\Facades\Route::post(
+        Route::post(
             '/switch',
-            [\App\Http\Controllers\Auth\OrganizationSwitchController::class, 'store']
+            [OrganizationSwitchController::class, 'store']
         )->name('switch');
+    });
+
+// Independent technical platform context.
+Route::middleware(['auth'])
+    ->prefix('platform')
+    ->name('platform.')
+    ->group(function () {
+        Route::post(
+            '/enter',
+            [PlatformContextController::class, 'enter']
+        )->middleware('throttle:5,1')->name('enter');
+
+        Route::get(
+            '/dashboard',
+            [PlatformContextController::class, 'dashboard']
+        )->name('dashboard');
+
+        Route::post(
+            '/leave',
+            [PlatformContextController::class, 'leave']
+        )->middleware('throttle:5,1')->name('leave');
     });
