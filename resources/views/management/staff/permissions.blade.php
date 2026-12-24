@@ -73,6 +73,20 @@
 
     </div>
 
+    @if(config('organization.authorization_enabled', false))
+        <div class="staff-create-note">
+            <strong>
+                {{ request()->attributes->get('organization')?->name }}
+            </strong>
+
+            <p data-en="Custom permissions apply only to the selected role in this organization."
+               data-zh="自定义权限仅适用于当前道馆的指定角色。">
+                Custom permissions apply only to the selected
+                role in this organization.
+            </p>
+        </div>
+    @endif
+
     <div class="permission-grid">
 
         @foreach($permissions as $module => $items)
@@ -128,6 +142,7 @@
                                   action="{{ route('admin.staff.permissions.update', $staff) }}">
 
                                 @csrf
+            <x-management.organization-context />
                                 @method('PATCH')
 
                                 <input type="hidden" name="role"

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AuditLog;
+use App\Models\Organization;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -18,7 +19,8 @@ class AuditLogService
         ?Model $subject = null,
         array $oldValues = [],
         array $newValues = [],
-        ?Request $request = null
+        ?Request $request = null,
+        ?int $organizationId = null
     ): AuditLog {
 
         $configuration = config('audit.modules', []);
@@ -43,9 +45,50 @@ class AuditLogService
 
         $allowedFields = $moduleConfig['fields'];
 
+        if (config('organization.authorization_enabled', false)) {
+            $contextId = $request?->attributes->get('organization_id');
+
+            if ($request !== null && $actor !== null) {
+                if (
+                    ! is_int($contextId)
+                    || $request->user()?->getKey() !== $actor->getKey()
+                    || app(OrganizationStaffAuthorization::class)
+                        ->organizationId($actor) !== $contextId
+                ) {
+                    throw new InvalidArgumentException(
+                        'Missing or invalid organization audit context.'
+                    );
+                }
+
+                if ($organizationId !== null && $organizationId !== $contextId) {
+                    throw new InvalidArgumentException(
+                        'Organization audit context mismatch.'
+                    );
+                }
+
+                $organizationId = $contextId;
+            }
+        } elseif ($organizationId === null) {
+            $organizationId = Organization::query()
+                ->where('slug', config('organization.default_slug'))
+                ->value('id');
+        }
+
+        if (
+            $organizationId !== null
+            && ! Organization::query()
+                ->whereKey($organizationId)
+                ->exists()
+        ) {
+            throw new InvalidArgumentException(
+                'Invalid audit organization.'
+            );
+        }
+
         $log = new AuditLog;
 
         $log->forceFill([
+            'organization_id' => $organizationId,
             'actor_id' => $actor?->getKey(),
 
             'actor_name' => $actor

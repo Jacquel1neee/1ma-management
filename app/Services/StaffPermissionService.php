@@ -24,6 +24,11 @@ class StaffPermissionService
         bool $grant,
         Request $request
     ): void {
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         DB::transaction(function () use (
             $actor,
             $target,
@@ -100,6 +105,9 @@ class StaffPermissionService
                     return;
                 }
             }
+
+            app(OrganizationPermissionSyncService::class)
+                ->sync($target);
 
             $this->audit->record(
                 module: 'permissions',

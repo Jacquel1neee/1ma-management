@@ -2,12 +2,14 @@
 
 use App\Http\Controllers\Auth\ForcePasswordChangeController;
 use App\Http\Controllers\Auth\RoleSwitchController;
+use App\Http\Controllers\Management\FamilyController;
 use App\Http\Controllers\Management\StaffController;
 use App\Http\Controllers\Management\StaffCreationController;
 use App\Http\Controllers\Management\StaffManagementController;
 use App\Http\Controllers\Management\StaffPasswordController;
 use App\Http\Controllers\Management\StaffPermissionController;
 use App\Http\Controllers\Management\StaffRoleController;
+use App\Http\Controllers\Management\StudentController;
 use App\Http\Middleware\EnsureStaffRole;
 use App\Services\ActiveRoleAuthorization;
 use Illuminate\Support\Facades\Route;
@@ -72,6 +74,26 @@ Route::middleware('auth')->group(function () {
                 '/',
                 'management.dashboard'
             )->name('dashboard');
+
+            Route::get('/students', [StudentController::class, 'index'])->name('students.index');
+
+            Route::get('/students/create', [StudentController::class, 'create'])->name('students.create');
+
+            Route::post('/students', [StudentController::class, 'store'])->middleware('throttle:20,1')->name('students.store');
+
+            Route::get('/students/{student}/edit', [StudentController::class, 'edit'])->whereNumber('student')->name('students.edit');
+
+            Route::patch('/students/{student}', [StudentController::class, 'update'])->whereNumber('student')->middleware('throttle:20,1')->name('students.update');
+
+            Route::patch('/students/{student}/status', [StudentController::class, 'status'])->whereNumber('student')->middleware('throttle:20,1')->name('students.status');
+
+            Route::get('/students/{student}/family', [FamilyController::class, 'index'])->whereNumber('student')->name('students.family.index');
+
+            Route::post('/students/{student}/family', [FamilyController::class, 'store'])->whereNumber('student')->middleware('throttle:20,1')->name('students.family.store');
+
+            Route::patch('/students/{student}/family/{guardian}', [FamilyController::class, 'update'])->whereNumber(['student', 'guardian'])->middleware('throttle:20,1')->name('students.family.update');
+
+            Route::delete('/students/{student}/family/{guardian}', [FamilyController::class, 'destroy'])->whereNumber(['student', 'guardian'])->middleware('throttle:20,1')->name('students.family.destroy');
 
             Route::get(
                 '/staff',
@@ -155,3 +177,20 @@ Route::middleware('auth')->group(function () {
         });
 
 });
+
+
+// Step 9.6B: Organization context and switching.
+\Illuminate\Support\Facades\Route::middleware(['auth'])
+    ->prefix('organizations')
+    ->name('organizations.')
+    ->group(function () {
+        \Illuminate\Support\Facades\Route::get(
+            '/',
+            [\App\Http\Controllers\Auth\OrganizationSwitchController::class, 'index']
+        )->name('index');
+
+        \Illuminate\Support\Facades\Route::post(
+            '/switch',
+            [\App\Http\Controllers\Auth\OrganizationSwitchController::class, 'store']
+        )->name('switch');
+    });

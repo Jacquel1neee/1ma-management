@@ -36,6 +36,15 @@ class StaffRoleController extends Controller
             ],
         ]);
 
+        if (config('organization.authorization_enabled', false)) {
+            app(\App\Services\OrganizationStaffFormContext::class)
+                ->validate($request);
+
+            $service = app(
+                \App\Services\OrganizationStaffRoleService::class
+            );
+        }
+
         $service->change(
             $request->user(),
             $staff,

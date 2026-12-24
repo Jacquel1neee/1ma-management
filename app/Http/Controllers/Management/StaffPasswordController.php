@@ -17,6 +17,11 @@ class StaffPasswordController extends Controller
         StaffPasswordService $service,
         ActiveRoleAuthorization $authorization
     ) {
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         abort_unless(
             $authorization->isManagement($request->user()),
             403

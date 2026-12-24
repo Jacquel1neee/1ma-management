@@ -2,7 +2,9 @@
 
 use App\Http\Middleware\EnsureAccountIsActive;
 use App\Http\Middleware\EnsurePasswordIsChanged;
+use App\Http\Middleware\ProtectStagedStaffRoutes;
 use App\Http\Middleware\ResolveActiveRole;
+use App\Http\Middleware\ResolveOrganizationContext;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -18,7 +20,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->web(append: [
             EnsureAccountIsActive::class,
             EnsurePasswordIsChanged::class,
+            ResolveOrganizationContext::class,
             ResolveActiveRole::class,
+            ProtectStagedStaffRoutes::class,
         ]);
 
         //

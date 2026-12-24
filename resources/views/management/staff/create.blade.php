@@ -32,7 +32,22 @@
               action="{{ route('admin.staff.store') }}"
               class="staff-create-form">
 
+            @if(config('organization.authorization_enabled', false))
+                <div class="staff-create-note">
+                    <strong>
+                        {{ request()->attributes->get('organization')?->name }}
+                    </strong>
+
+                    <p data-en="Create a new account for this organization. Existing accounts require an invitation."
+                       data-zh="为当前道馆创建新账号。已有账号必须通过邀请加入。">
+                        Create a new account for this organization.
+                        Existing accounts require an invitation.
+                    </p>
+                </div>
+            @endif
+
             @csrf
+            <x-management.organization-context />
 
             <label>
                 <span data-en="Full name"

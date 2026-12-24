@@ -41,7 +41,11 @@
                   data-zh="账号身份">
                 Account role
             </span>
-            <strong>{{ ucfirst($staff->getRoleNames()->first()) }}</strong>
+            <strong>@if(config('organization.authorization_enabled', false))
+                    {{ ucfirst($createdRole) }}
+                @else
+                    {{ ucfirst($staff->getRoleNames()->first()) }}
+                @endif</strong>
         </label>
 
         <label>

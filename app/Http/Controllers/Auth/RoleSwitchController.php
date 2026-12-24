@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\ActiveRoleContext;
 use App\Services\AuditLogService;
+use App\Services\OrganizationAuthorization;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
@@ -29,13 +31,10 @@ class RoleSwitchController extends Controller
             403
         );
 
-        $roles = $this->context->availableRoles($user);
+        $roles = $this->availableRoles($user, $request);
 
         return response()->json([
-            'active_role' => $this->context->resolve(
-                $user,
-                $request->session()
-            ),
+            'active_role' => $this->currentRole($user, $request),
             'available_roles' => $roles
                 ->map(fn ($role) => [
                     'name' => $role,
@@ -93,7 +92,7 @@ class RoleSwitchController extends Controller
             );
 
             abort_unless(
-                $this->context->ownsRole($user, $role),
+                $this->availableRoles($user, $request)->containsStrict($role),
                 403
             );
 
@@ -111,10 +110,7 @@ class RoleSwitchController extends Controller
                 ]);
             }
 
-            $previous = $this->context->resolve(
-                $user,
-                $request->session()
-            );
+            $previous = $this->currentRole($user, $request);
 
             if ($previous !== $role) {
                 $this->audit->record(
@@ -169,5 +165,32 @@ class RoleSwitchController extends Controller
         }
 
         return redirect()->to($destination);
+    }
+
+    private function availableRoles(
+        User $user,
+        Request $request
+    ): Collection {
+        if (config('organization.authorization_enabled', false)) {
+            return app(OrganizationAuthorization::class)
+                ->availableRoles($user, $request->session());
+        }
+
+        return $this->context->availableRoles($user);
+    }
+
+    private function currentRole(
+        User $user,
+        Request $request
+    ): ?string {
+        if (config('organization.authorization_enabled', false)) {
+            return app(OrganizationAuthorization::class)
+                ->role($user, $request->session());
+        }
+
+        return $this->context->resolve(
+            $user,
+            $request->session()
+        );
     }
 }

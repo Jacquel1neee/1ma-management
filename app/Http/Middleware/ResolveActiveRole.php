@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\User;
 use App\Services\ActiveRoleContext;
+use App\Services\OrganizationAuthorization;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -38,10 +39,15 @@ class ResolveActiveRole
 
         $key = config('active-role.session_key');
 
-        $role = $this->context->resolve(
-            $user,
-            $session
-        );
+        $role = config('organization.authorization_enabled', false)
+            ? app(OrganizationAuthorization::class)->role(
+                $user,
+                $session
+            )
+            : $this->context->resolve(
+                $user,
+                $session
+            );
 
         if (
             $role !== null

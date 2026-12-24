@@ -19,29 +19,76 @@ class StaffPermissionController extends Controller
             $staff
         );
 
-        $roles = $staff->roles()
-            ->where('guard_name', 'web')
-            ->whereIn('name', config('active-role.staff_roles'))
-            ->orderBy('name')
-            ->get();
+        if (config('organization.authorization_enabled', false)) {
+            $organizationId = app(
+                \App\Services\OrganizationStaffAuthorization::class
+            )->organizationId($request->user());
 
-        $role = $roles->firstWhere(
-            'name',
-            $request->query('role', $roles->first()?->name)
-        );
+            abort_if($organizationId === null, 403);
 
-        abort_unless($role, 404);
+            $directory = app(
+                \App\Services\OrganizationStaffService::class
+            );
 
-        $defaults = $role->permissions()
-            ->pluck('name')
-            ->all();
+            $roles = $directory->roles(
+                $organizationId,
+                $staff
+            );
 
-        $custom = $staff->rolePermissions()
-            ->where('role_id', $role->id)
-            ->with('permission')
-            ->get()
-            ->pluck('permission.name')
-            ->all();
+            $role = $roles->firstWhere(
+                'name',
+                $request->query('role', $roles->first()?->name)
+            );
+
+            abort_unless($role, 404);
+
+            $assignment = $directory->assignment(
+                $organizationId,
+                $staff,
+                $role->name
+            );
+
+            abort_unless($assignment, 404);
+
+            $defaults = $role->permissions()
+                ->where('guard_name', 'web')
+                ->pluck('name')
+                ->all();
+
+            $custom = $assignment->customPermissions()
+                ->whereHas('permission', fn ($query) =>
+                    $query->where('guard_name', 'web')
+                )
+                ->with('permission')
+                ->get()
+                ->pluck('permission.name')
+                ->all();
+        } else {
+            $roles = $staff->roles()
+                ->where('guard_name', 'web')
+                ->whereIn('name', config('active-role.staff_roles'))
+                ->orderBy('name')
+                ->get();
+
+            $role = $roles->firstWhere(
+                'name',
+                $request->query('role', $roles->first()?->name)
+            );
+
+            abort_unless($role, 404);
+
+            $defaults = $role->permissions()
+                ->pluck('name')
+                ->all();
+
+            $custom = $staff->rolePermissions()
+                ->where('role_id', $role->id)
+                ->with('permission')
+                ->get()
+                ->pluck('permission.name')
+                ->all();
+
+        }
 
         $permissions = Permission::query()
             ->where('guard_name', 'web')
@@ -91,6 +138,29 @@ class StaffPermissionController extends Controller
                 Rule::in(['grant', 'revoke']),
             ],
         ]);
+
+        if (config('organization.authorization_enabled', false)) {
+            app(\App\Services\OrganizationStaffFormContext::class)
+                ->validate($request);
+
+            app(\App\Services\OrganizationStaffPermissionService::class)
+                ->change(
+                    $request->user(),
+                    $staff,
+                    $data['role'],
+                    $data['permission'],
+                    $data['operation'],
+                    $request
+                );
+
+            return redirect()->route(
+                'admin.staff.permissions',
+                [
+                    'staff' => $staff,
+                    'role' => $data['role'],
+                ]
+            )->with('permission_saved', true);
+        }
 
         $service->change(
             $request->user(),

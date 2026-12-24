@@ -2,8 +2,10 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Organization;
 use App\Models\User;
 use App\Services\AuditLogService;
+use App\Services\OrganizationPermissionSyncService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -19,6 +21,18 @@ class BootstrapOwner extends Command
 
     public function handle(AuditLogService $audit): int
     {
+        if (
+            config('organization.authorization_enabled', false)
+            || config('organization.switching_enabled', false)
+            || Organization::count() !== 1
+        ) {
+            $this->error(
+                'Legacy owner bootstrap is disabled.'
+            );
+
+            return self::FAILURE;
+        }
+
         if (User::role('owner')->exists()) {
             $this->error('An owner account already exists.');
 
@@ -98,6 +112,9 @@ class BootstrapOwner extends Command
             ])->saveOrFail();
 
             $user->assignRole($role);
+
+            app(OrganizationPermissionSyncService::class)
+                ->sync($user);
 
             $audit->record(
                 module: 'staff',

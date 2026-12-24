@@ -39,6 +39,15 @@ class StaffCreationController extends Controller
     ) {
         abort_if(empty($this->allowedRoles()), 403);
 
+        if (config('organization.authorization_enabled', false)) {
+            app(\App\Services\OrganizationStaffFormContext::class)
+                ->validate($request);
+
+            $service = app(
+                \App\Services\OrganizationStaffCreationService::class
+            );
+        }
+
         $result = $service->create(
             $request->user(),
             $request->only(['name', 'email', 'role']),
@@ -48,6 +57,7 @@ class StaffCreationController extends Controller
         return response()
             ->view('management.staff.created', [
                 'staff' => $result['user'],
+                'createdRole' => $request->input('role'),
                 'temporaryPassword' => $result['temporary_password'],
             ], 201)
             ->header('Cache-Control', 'no-store, private')

@@ -23,6 +23,11 @@ class StaffRoleService
         bool $assign,
         Request $request
     ): void {
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         abort_unless(
             in_array($roleName, ['admin', 'coach'], true),
             403
@@ -78,6 +83,9 @@ class StaffRoleService
 
             if ($assign) {
                 $target->assignRole($role);
+
+                app(OrganizationPermissionSyncService::class)
+                    ->sync($target);
             } else {
                 $remainingStaffRoles = array_intersect(
                     array_diff($oldRoles, [$roleName]),
@@ -95,6 +103,9 @@ class StaffRoleService
                     ->delete();
 
                 $target->removeRole($role);
+
+                app(OrganizationPermissionSyncService::class)
+                    ->sync($target);
             }
 
             $target->forceFill([

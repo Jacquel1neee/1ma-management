@@ -7,6 +7,32 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'family' => [
+            'actions' => ['linked', 'updated', 'unlinked'],
+            'fields' => [
+                'guardian_id',
+                'student_id',
+                'relationship',
+                'is_primary_contact',
+                'is_emergency_contact',
+                'portal_access_enabled',
+            ],
+        ],
+
+        'students' => [
+            'actions' => [
+                'created',
+                'updated',
+                'status_changed',
+            ],
+            'fields' => [
+                'student_code',
+                'belt_rank',
+                'dan',
+                'status',
+                'joined_at',
+            ],
+        ],
 
         'access' => [
             'actions' => ['role_switched'],
@@ -34,6 +60,7 @@ return [
                 'created_by',
                 'deactivated_by',
                 'deactivated_at',
+                'reason',
             ],
 
         ],
@@ -47,6 +74,7 @@ return [
             ],
 
             'fields' => [
+                'role',
                 'permissions',
                 'direct_permissions',
                 'granted_permissions',

@@ -20,6 +20,12 @@ class StaffManagementService
         string $name,
         Request $request
     ): void {
+
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         DB::transaction(function () use (
             $actor, $target, $name, $request
         ) {
@@ -71,6 +77,12 @@ class StaffManagementService
         ?string $reason,
         Request $request
     ): void {
+
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         DB::transaction(function () use (
             $actor, $target, $active, $reason, $request
         ) {
@@ -108,6 +120,9 @@ class StaffManagementService
                 'deactivation_reason' => $active ? null : $reason,
                 'remember_token' => Str::random(60),
             ])->saveOrFail();
+
+            app(OrganizationPermissionSyncService::class)
+                ->sync($target);
 
             DB::table('sessions')
                 ->where('user_id', $target->id)

@@ -7,8 +7,14 @@
 @php
     $context = app(\App\Services\ActiveRoleContext::class);
     $user = auth()->user();
-    $roles = $context->availableRoles($user);
-    $current = $context->resolve($user, request()->session());
+    if (config('organization.authorization_enabled', false)) {
+        $authorization = app(\App\Services\OrganizationAuthorization::class);
+        $roles = $authorization->availableRoles($user, request()->session());
+        $current = $authorization->role($user, request()->session());
+    } else {
+        $roles = $context->availableRoles($user);
+        $current = $context->resolve($user, request()->session());
+    }
 @endphp
 
 <section class="auth-content">

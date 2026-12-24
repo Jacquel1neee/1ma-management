@@ -23,6 +23,12 @@ class StaffPasswordService
         string $password,
         Request $request
     ): string {
+
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         return DB::transaction(function () use (
             $actor, $target, $password, $request
         ) {

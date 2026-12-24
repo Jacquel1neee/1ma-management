@@ -15,6 +15,39 @@ class StaffManagementController extends Controller
     {
         Gate::authorize('staff-policy.view', $staff);
 
+        if (config('organization.authorization_enabled', false)) {
+            $organizationId = app(
+                \App\Services\OrganizationStaffAuthorization::class
+            )->organizationId(request()->user());
+
+            abort_if($organizationId === null, 403);
+
+            $directory = app(
+                \App\Services\OrganizationStaffService::class
+            );
+
+            $membership = $directory->membership(
+                $organizationId,
+                $staff
+            );
+
+            abort_unless($membership, 404);
+
+            $roles = $directory->roles(
+                $organizationId,
+                $staff
+            );
+
+            return response()
+                ->view('management.staff.organization-edit', [
+                    'staff' => $staff,
+                    'membership' => $membership,
+                    'roles' => $roles,
+                    'organizationId' => $organizationId,
+                ])
+                ->header('Cache-Control', 'no-store, private');
+        }
+
         return response()
             ->view('management.staff.edit', [
                 'staff' => $staff,
@@ -27,6 +60,11 @@ class StaffManagementController extends Controller
         User $staff,
         StaffManagementService $service
     ) {
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         Gate::authorize('staff-policy.update', $staff);
 
         $data = $request->validate([
@@ -66,6 +104,24 @@ class StaffManagementController extends Controller
             'staff-policy.change-status',
             [$staff, $active]
         );
+
+        if (config('organization.authorization_enabled', false)) {
+            app(\App\Services\OrganizationStaffFormContext::class)
+                ->validate($request);
+
+            app(\App\Services\OrganizationStaffStatusService::class)
+                ->change(
+                    $request->user(),
+                    $staff,
+                    $active,
+                    $data['reason'] ?? null,
+                    $request
+                );
+
+            return redirect()
+                ->route('admin.staff.edit', $staff)
+                ->with('staff_saved', true);
+        }
 
         $service->changeStatus(
             $request->user(),

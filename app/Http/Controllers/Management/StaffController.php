@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Management;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Policies\StaffPolicy;
+use App\Services\OrganizationContext;
+use App\Services\OrganizationStaffDirectory;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -38,6 +40,28 @@ class StaffController extends Controller
         $search = trim($validated['search'] ?? '');
         $role = $validated['role'] ?? '';
         $status = $validated['status'] ?? '';
+
+        if (config('organization.authorization_enabled', false)) {
+            $membership = app(
+                OrganizationContext::class
+            )->resolve($request->user(), $request->session());
+
+            abort_unless($membership, 403);
+
+            $data = app(
+                OrganizationStaffDirectory::class
+            )->build(
+                (int) $membership->organization_id,
+                $search,
+                $role,
+                $status
+            );
+
+            return response()->view(
+                'management.staff.organization-index',
+                $data
+            )->header('Cache-Control', 'no-store, private');
+        }
 
         $base = User::query()->role($roles);
 

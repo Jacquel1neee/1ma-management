@@ -24,6 +24,11 @@ class StaffCreationService
         ?Request $request = null
     ): array {
 
+        abort_if(
+            config('organization.authorization_enabled', false),
+            403
+        );
+
         $validated = Validator::make([
             'name' => is_string($data['name'] ?? null)
                 ? trim($data['name'])
@@ -110,6 +115,9 @@ class StaffCreationService
             $user->saveOrFail();
 
             $user->assignRole($role);
+
+            app(OrganizationPermissionSyncService::class)
+                ->sync($user);
 
             $this->audit->record(
                 module: 'staff',

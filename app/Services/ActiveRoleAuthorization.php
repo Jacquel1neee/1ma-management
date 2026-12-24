@@ -43,10 +43,15 @@ class ActiveRoleAuthorization
             return null;
         }
 
-        $role = $this->context->resolve(
-            $fresh,
-            $request->session()
-        );
+        $role = config('organization.authorization_enabled', false)
+            ? app(OrganizationAuthorization::class)->role(
+                $fresh,
+                $request->session()
+            )
+            : $this->context->resolve(
+                $fresh,
+                $request->session()
+            );
 
         if (
             $role !== $request->attributes->get('active_role')
@@ -69,6 +74,11 @@ class ActiveRoleAuthorization
 
         if (! $fresh) {
             return collect();
+        }
+
+        if (config('organization.authorization_enabled', false)) {
+            return app(OrganizationAuthorization::class)
+                ->permissions($fresh, app('request')->session());
         }
 
         return $this->context->permissionsFor(

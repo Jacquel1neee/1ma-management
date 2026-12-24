@@ -3,16 +3,22 @@
 namespace App\Policies;
 
 use App\Models\User;
+use App\Services\OrganizationStaffAuthorization;
 use App\Services\StaffAuthorizationService;
 
 class StaffPolicy
 {
     public function __construct(
-        private StaffAuthorizationService $authorization
+        private StaffAuthorizationService $authorization,
+        private OrganizationStaffAuthorization $organizationAuthorization
     ) {}
 
     public function viewAny(User $actor): bool
     {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canViewStaff($actor);
+        }
+
         return $this->authorization
             ->canViewStaff($actor);
     }
@@ -21,6 +27,10 @@ class StaffPolicy
         User $actor,
         User $target
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canViewTarget($actor, $target);
+        }
+
         return $this->authorization
             ->canViewStaff($actor)
             && $target->isStaff();
@@ -30,6 +40,10 @@ class StaffPolicy
         User $actor,
         string $role
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canCreateStaff($actor, $role);
+        }
+
         return $this->authorization
             ->canCreateStaff($actor, $role);
     }
@@ -38,6 +52,10 @@ class StaffPolicy
         User $actor,
         User $target
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canUpdateStaff($actor, $target);
+        }
+
         return $this->authorization
             ->canUpdateStaff($actor, $target);
     }
@@ -47,6 +65,10 @@ class StaffPolicy
         User $target,
         bool $active
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canChangeStatus($actor, $target, $active);
+        }
+
         return $this->authorization
             ->canChangeStatus($actor, $target, $active);
     }
@@ -55,6 +77,10 @@ class StaffPolicy
         User $actor,
         User $target
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canViewPermissions($actor, $target);
+        }
+
         return $this->authorization
             ->canViewPermissions($actor, $target);
     }
@@ -65,6 +91,10 @@ class StaffPolicy
         string $permission,
         ?string $role = null
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canAssignPermission($actor, $target, $permission, $role);
+        }
+
         return $this->authorization
             ->canAssignPermission(
                 $actor,
@@ -80,6 +110,10 @@ class StaffPolicy
         string $permission,
         ?string $role = null
     ): bool {
+        if (config('organization.authorization_enabled', false)) {
+            return $this->organizationAuthorization->canRevokePermission($actor, $target, $permission, $role);
+        }
+
         return $this->authorization
             ->canRevokePermission(
                 $actor,
