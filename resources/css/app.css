@@ -273,3 +273,52 @@
             max(24px, env(safe-area-inset-bottom));
     }
 }
+
+/* Academy switching — tenant-aware management workspace. */
+
+.academy-switcher {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin: 0.75rem 1rem;
+    padding: 0.75rem;
+    border: 1px solid currentColor;
+    border-radius: 0.75rem;
+}
+
+.academy-switcher label {
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.academy-switcher select {
+    flex: 1;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid currentColor;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: inherit;
+}
+
+.academy-switcher button {
+    padding: 0.5rem 0.85rem;
+    border: 1px solid currentColor;
+    border-radius: 0.5rem;
+    font-weight: 600;
+    color: inherit;
+    cursor: pointer;
+}
+
+.academy-switcher button:focus-visible,
+.academy-switcher select:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 3px;
+}
+
+@media (max-width: 640px) {
+    .academy-switcher label {
+        flex-basis: 100%;
+    }
+}

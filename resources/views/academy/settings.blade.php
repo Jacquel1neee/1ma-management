@@ -1,13 +1,8 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1">
-    <title>Academy Settings</title>
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-</head>
-<body class="bg-gray-100 text-gray-900">
+@extends('layouts.management')
+
+@section('title', 'Academy Settings | 1MA Digital')
+
+@section('content')
 <main class="mx-auto max-w-4xl space-y-6 p-4 sm:p-8">
     <header>
         <a href="{{ route('admin.dashboard') }}"
@@ -229,5 +224,4 @@
         </div>
     </section>
 </main>
-</body>
-</html>
+@endsection

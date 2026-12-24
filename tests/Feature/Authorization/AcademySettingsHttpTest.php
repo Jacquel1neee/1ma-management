@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Authorization;
 
+use App\Http\Controllers\Auth\OrganizationSwitchController;
 use App\Models\Organization;
 use App\Models\OrganizationMembership;
 use App\Models\OrganizationUserRole;
@@ -10,6 +11,7 @@ use App\Services\OrganizationContext;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
@@ -347,5 +349,144 @@ class AcademySettingsHttpTest extends TestCase
         $this->get(
             '/academy/branding/'.$this->academy->id.'/light'
         )->assertNotFound();
+    }
+
+    public function test_settings_uses_management_layout(): void
+    {
+        $this->loginAs();
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertSee('management-shell', false)
+            ->assertSee('management-footer', false);
+    }
+
+    public function test_settings_renders_validated_brand_color(): void
+    {
+        $this->loginAs();
+
+        $this->post('/academy/settings/branding', [
+            'organization_id' => $this->academy->id,
+            'primary_color' => '#123456',
+        ])->assertRedirect(route('academy.settings.show'));
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertSee('--brand: #123456', false);
+    }
+
+    public function test_settings_renders_academy_document_language(): void
+    {
+        $this->loginAs();
+
+        $this->post('/academy/settings/profile', [
+            'organization_id' => $this->academy->id,
+            'name' => $this->academy->name,
+            'locale' => 'zh',
+        ])->assertRedirect(route('academy.settings.show'));
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertSee('lang="zh-CN"', false);
+    }
+
+    private function switchRouteName(): string
+    {
+        foreach (
+            Route::getRoutes() as $route
+        ) {
+            if (
+                $route->getActionName()
+                    === OrganizationSwitchController::class.'@store'
+                && in_array('POST', $route->methods(), true)
+                && $route->getName()
+            ) {
+                return $route->getName();
+            }
+        }
+
+        $this->fail('Existing named organization switch route missing.');
+    }
+
+    public function test_switcher_hidden_when_switching_disabled(): void
+    {
+        $owner = $this->loginAs();
+        $external = $this->externalAcademy();
+
+        $this->assign($owner, $external, 'owner');
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertDontSee('id="management-academy-switch"', false);
+    }
+
+    public function test_switcher_lists_only_accessible_academies(): void
+    {
+        $owner = $this->loginAs();
+
+        config(['organization.switching_enabled' => true]);
+
+        $external = $this->externalAcademy();
+
+        $external->forceFill([
+            'name' => 'Accessible Second Academy',
+        ])->saveOrFail();
+
+        $unrelated = $this->externalAcademy();
+
+        $unrelated->forceFill([
+            'name' => 'Unrelated Private Academy',
+        ])->saveOrFail();
+
+        $this->assign($owner, $external, 'owner');
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertSee('id="management-academy-switch"', false)
+            ->assertSee('Accessible Second Academy')
+            ->assertDontSee('Unrelated Private Academy');
+    }
+
+    public function test_switch_to_another_academy_over_http(): void
+    {
+        $owner = $this->loginAs();
+
+        config(['organization.switching_enabled' => true]);
+
+        $external = $this->externalAcademy();
+
+        $this->assign($owner, $external, 'owner');
+
+        $this->post(route($this->switchRouteName()), [
+            'organization_id' => $external->id,
+        ])->assertRedirect('/dashboard')
+            ->assertSessionHas(
+                OrganizationContext::SESSION_KEY.'.organization_id',
+                $external->id
+            )
+            ->assertSessionMissing(
+                config('active-role.session_key')
+            );
+
+        $this->get('/academy/settings')
+            ->assertOk()
+            ->assertSee($external->name);
+    }
+
+    public function test_unrelated_academy_switch_is_denied(): void
+    {
+        $this->loginAs();
+
+        config(['organization.switching_enabled' => true]);
+
+        $external = $this->externalAcademy();
+
+        $this->post(route($this->switchRouteName()), [
+            'organization_id' => $external->id,
+        ])->assertForbidden()
+            ->assertSessionHas(
+                OrganizationContext::SESSION_KEY.'.organization_id',
+                $this->academy->id
+            );
     }
 }

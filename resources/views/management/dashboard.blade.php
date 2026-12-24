@@ -4,6 +4,13 @@
 
 @section('content')
 
+@php
+    $dashboardAppearance = app(
+        \App\Services\AcademyAppearanceService::class
+    )->resolve(request());
+@endphp
+
+
 <div class="dashboard-page">
 
     <section class="dashboard-welcome">
@@ -23,17 +30,27 @@
                 {{ auth()->user()->name }}!
             </h1>
 
-            <p class="dashboard-description"
-               data-en="Here's your One Martial Art workspace."
-               data-zh="欢迎来到一武馆管理工作台。">
-                Here's your One Martial Art workspace.
-            </p>
+            <p class="dashboard-description">
+                    @if($dashboardAppearance['organization_id'])
+                        {{ $dashboardAppearance['locale'] === 'zh'
+                            ? '欢迎来到管理工作台。'
+                            : 'Welcome to your academy workspace.' }}
+                        {{ $dashboardAppearance['name'] }}
+                    @else
+                        <span data-en="Here's your One Martial Art workspace."
+                              data-zh="欢迎来到一武馆管理工作台。">
+                            Here's your One Martial Art workspace.
+                        </span>
+                    @endif
+                </p>
 
         </div>
 
         <div class="dashboard-location">
             <span class="branch-indicator"></span>
-            Sungai Long
+                {{ $dashboardAppearance['organization_id']
+                    ? $dashboardAppearance['name']
+                    : 'Sungai Long' }}
         </div>
 
     </section>
