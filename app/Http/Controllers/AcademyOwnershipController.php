@@ -48,19 +48,43 @@ class AcademyOwnershipController extends Controller
     ) {
         $data = $request->validate([
             'organization_id' => ['required', 'integer', 'min:1'],
-            'target_user_id' => ['required', 'integer', 'min:1'],
+            'target_user_id' => [
+                'nullable',
+                'required_without:target_email',
+                'prohibits:target_email',
+                'integer',
+                'min:1',
+            ],
+            'target_email' => [
+                'nullable',
+                'required_without:target_user_id',
+                'prohibits:target_user_id',
+                'email',
+                'max:255',
+            ],
             'role' => ['required', 'in:owner,admin,coach'],
             'password' => ['required', 'string', 'max:72'],
         ]);
 
-        $service->invite(
-            $request->user(),
-            (int) $data['organization_id'],
-            (int) $data['target_user_id'],
-            $data['role'],
-            $data['password'],
-            $request
-        );
+        if (! empty($data['target_email'])) {
+            $service->inviteByEmail(
+                $request->user(),
+                (int) $data['organization_id'],
+                $data['target_email'],
+                $data['role'],
+                $data['password'],
+                $request
+            );
+        } else {
+            $service->invite(
+                $request->user(),
+                (int) $data['organization_id'],
+                (int) $data['target_user_id'],
+                $data['role'],
+                $data['password'],
+                $request
+            );
+        }
 
         return back()->with('status', 'Invitation created.');
     }
@@ -86,27 +110,24 @@ class AcademyOwnershipController extends Controller
         return back()->with('status', 'Invitation revoked.');
     }
 
-    public function inbox(Request $request)
-    {
+    public function inbox(
+        Request $request,
+        AcademyInvitationService $service
+    ) {
         abort_unless(
-            $request->user()->is_active
-            && ! $request->user()->must_change_password
-            && ! $request->session()->exists(
-                config('platform.session_key')
-            ),
+            $service->canViewInbox($request),
             403
         );
 
-        return view('academy.invitations', [
-            'invitations' => AcademyInvitation::query()
-                ->where('target_user_id', $request->user()->id)
-                ->whereNull('accepted_at')
-                ->whereNull('revoked_at')
-                ->where('expires_at', '>', now())
-                ->latest('id')
-                ->limit(100)
-                ->get(),
-        ]);
+        return response()
+            ->view('academy.invitations', [
+                'invitations' => $service
+                    ->pendingFor($request->user())
+                    ->with('organization:id,name')
+                    ->latest('id')
+                    ->paginate(25),
+            ])
+            ->header('Cache-Control', 'no-store, private');
     }
 
     public function accept(
@@ -175,7 +196,7 @@ class AcademyOwnershipController extends Controller
 
         return back()->with(
             'status',
-            'Grant recorded. Business access remains locked.'
+            'Grant recorded. Access requires a valid scope and an explicitly protected business endpoint.'
         );
     }
 

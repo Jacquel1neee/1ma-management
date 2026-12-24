@@ -7,9 +7,11 @@ use App\Models\Organization;
 use App\Models\OrganizationMembership;
 use App\Models\OrganizationUserRole;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
 
@@ -20,6 +22,116 @@ class AcademyInvitationService
         private OrganizationWriteTransaction $transaction,
         private AuditLogService $audit
     ) {}
+
+    public function canViewInbox(
+        Request $request
+    ): bool {
+        $actor = $request->user();
+
+        return config(
+            'organization.authorization_enabled',
+            false
+        )
+            && $actor instanceof User
+            && $actor->is_active
+            && ! $actor->must_change_password
+            && ! $actor->isDeveloper()
+            && $request->hasSession()
+            && ! $request->session()->exists(
+                config('platform.session_key')
+            )
+            && $request->attributes->get(
+                'platform_active'
+            ) !== true;
+    }
+
+    public function pendingFor(
+        User $actor
+    ): Builder {
+        $activeAcademy = Organization::query()
+            ->whereColumn(
+                'organizations.id',
+                'academy_invitations.organization_id'
+            )
+            ->where('is_active', true);
+
+        $activeIssuer = OrganizationMembership::query()
+            ->whereColumn(
+                'organization_memberships.organization_id',
+                'academy_invitations.organization_id'
+            )
+            ->whereColumn(
+                'organization_memberships.user_id',
+                'academy_invitations.invited_by'
+            )
+            ->where('is_active', true)
+            ->whereHas('user', fn ($query) => $query
+                ->where('is_active', true)
+                ->where('must_change_password', false))
+            ->whereHas(
+                'assignedRoles.role',
+                fn ($query) => $query
+                    ->where('name', 'owner')
+                    ->where('guard_name', 'web')
+            );
+
+        return AcademyInvitation::query()
+            ->where('target_user_id', $actor->id)
+            ->whereNull('accepted_at')
+            ->whereNull('revoked_at')
+            ->where('expires_at', '>', now())
+            ->whereExists($activeAcademy->toBase())
+            ->whereExists($activeIssuer->toBase());
+    }
+
+    public function inviteByEmail(
+        User $actor,
+        int $organizationId,
+        string $email,
+        string $role,
+        string $password,
+        Request $request
+    ): AcademyInvitation {
+        // Authenticate the owner before performing
+        // any account lookup.
+        $this->authorization->confirm(
+            $actor,
+            $organizationId,
+            $password,
+            $request
+        );
+
+        $normalized = Str::lower(trim($email));
+
+        $targets = User::query()
+            ->whereRaw(
+                'LOWER(email) = ?',
+                [$normalized]
+            )
+            ->where('is_active', true)
+            ->where('must_change_password', false)
+            ->limit(2)
+            ->get();
+
+        if (
+            $targets->count() !== 1
+            || $targets->first()->isDeveloper()
+            || $targets->first()->id === $actor->id
+        ) {
+            throw ValidationException::withMessages([
+                'target_email' => 'This account is unavailable for invitation.',
+            ]);
+        }
+
+        return $this->invite(
+            $actor,
+            $organizationId,
+            (int) $targets->first()->id,
+            $role,
+            $password,
+            $request
+        );
+    }
 
     public function invite(
         User $actor,

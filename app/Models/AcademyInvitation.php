@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AcademyInvitation extends Model
 {
@@ -15,6 +16,13 @@ class AcademyInvitation extends Model
             'accepted_at' => 'datetime',
             'revoked_at' => 'datetime',
         ];
+    }
+
+    public function organization(): BelongsTo
+    {
+        return $this->belongsTo(
+            Organization::class
+        );
     }
 
     public function isPending(): bool

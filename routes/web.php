@@ -13,6 +13,7 @@ use App\Http\Controllers\Management\StaffRoleController;
 use App\Http\Controllers\Management\StudentController;
 use App\Http\Controllers\PlatformContextController;
 use App\Http\Middleware\EnsureStaffRole;
+use App\Services\AcademyInvitationService;
 use App\Services\ActiveRoleAuthorization;
 use Illuminate\Support\Facades\Route;
 
@@ -54,6 +55,20 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', function () {
 
         $user = auth()->user();
+
+        $invitations = app(
+            AcademyInvitationService::class
+        );
+
+        if (
+            ! request()->boolean('skip_invitations')
+            && $invitations->canViewInbox(request())
+            && $invitations->pendingFor($user)->exists()
+        ) {
+            return redirect()->route(
+                'academy.invitations.inbox'
+            );
+        }
 
         if (app(ActiveRoleAuthorization::class)->isStaff($user) && $user->can('dashboard.view')) {
             return redirect()->route('admin.dashboard');

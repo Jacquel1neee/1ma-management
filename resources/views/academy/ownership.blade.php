@@ -67,8 +67,26 @@
             <label>
                 Target Account ID
                 <input type="number" name="target_user_id"
-                       min="1" required
+                       min="1"
                        class="block w-full rounded-lg border p-2">
+
+                <label for="academy-invitation-email">
+                    Registered account email
+                </label>
+
+                <input
+                    type="email"
+                    name="target_email"
+                    id="academy-invitation-email"
+                    maxlength="255"
+                    autocomplete="off"
+                    placeholder="name@example.com">
+
+                <small>
+                    Enter either the registered account email
+                    or the user ID, not both.
+                </small>
+
             </label>
 
             <label>

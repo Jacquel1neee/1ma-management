@@ -930,4 +930,277 @@ class AcademyDelegationHttpTest extends TestCase
             $invitation->fresh()->accepted_at
         );
     }
+
+    public function test_owner_can_invite_registered_email(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->post(route('academy.ownership.invite'), [
+            'organization_id' => $this->academy->id,
+            'target_email' => strtoupper($target->email),
+            'role' => 'coach',
+            'password' => 'password',
+        ])->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas(
+            'academy_invitations',
+            [
+                'organization_id' => $this->academy->id,
+                'target_user_id' => $target->id,
+                'role' => 'coach',
+            ]
+        );
+    }
+
+    public function test_email_invitation_rejects_unknown_account(): void
+    {
+        $this->loginAs();
+
+        $this->postJson(
+            route('academy.ownership.invite'),
+            [
+                'organization_id' => $this->academy->id,
+                'target_email' => 'missing@example.invalid',
+                'role' => 'coach',
+                'password' => 'password',
+            ]
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('target_email');
+
+        $this->assertDatabaseCount(
+            'academy_invitations',
+            0
+        );
+    }
+
+    public function test_email_invitation_requires_owner(): void
+    {
+        $this->loginAs('admin');
+
+        $target = $this->targetAccount();
+
+        $this->postJson(
+            route('academy.ownership.invite'),
+            [
+                'organization_id' => $this->academy->id,
+                'target_email' => $target->email,
+                'role' => 'coach',
+                'password' => 'password',
+            ]
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_invitations',
+            0
+        );
+    }
+
+    public function test_email_invitation_denies_wrong_password(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->postJson(
+            route('academy.ownership.invite'),
+            [
+                'organization_id' => $this->academy->id,
+                'target_email' => $target->email,
+                'role' => 'coach',
+                'password' => 'wrong-password',
+            ]
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('password');
+
+        $this->assertDatabaseCount(
+            'academy_invitations',
+            0
+        );
+    }
+
+    public function test_email_invitation_rejects_developer(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+        $target->assignRole('developer');
+
+        $this->postJson(
+            route('academy.ownership.invite'),
+            [
+                'organization_id' => $this->academy->id,
+                'target_email' => $target->email,
+                'role' => 'coach',
+                'password' => 'password',
+            ]
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('target_email');
+
+        $this->assertDatabaseCount(
+            'academy_invitations',
+            0
+        );
+    }
+
+    public function test_email_and_user_id_cannot_be_combined(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->postJson(
+            route('academy.ownership.invite'),
+            [
+                'organization_id' => $this->academy->id,
+                'target_email' => $target->email,
+                'target_user_id' => $target->id,
+                'role' => 'coach',
+                'password' => 'password',
+            ]
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount(
+            'academy_invitations',
+            0
+        );
+    }
+
+    public function test_invitation_inbox_displays_academy_name(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->createInvitation($target);
+
+        $this->loginTarget($target);
+
+        $response = $this->get(
+            route('academy.invitations.inbox')
+        );
+
+        $response->assertOk()
+            ->assertSee($this->academy->name)
+            ->assertSee('Accept invitation')
+            ->assertViewHas(
+                'invitations',
+                fn ($items) => $items->total() === 1
+            );
+
+        $this->assertStringContainsString(
+            'no-store',
+            $response->headers->get('Cache-Control')
+        );
+    }
+
+    public function test_invitation_inbox_never_exposes_other_recipients(): void
+    {
+        $this->loginAs();
+
+        $this->createInvitation(
+            $this->targetAccount()
+        );
+
+        $this->loginTarget(
+            $this->targetAccount()
+        );
+
+        $this->get(route('academy.invitations.inbox'))
+            ->assertOk()
+            ->assertSee('No pending invitations')
+            ->assertViewHas(
+                'invitations',
+                fn ($items) => $items->total() === 0
+            );
+    }
+
+    public function test_invitation_inbox_hides_invalid_issuer(): void
+    {
+        $owner = $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->createInvitation($target);
+
+        $owner->forceFill([
+            'is_active' => false,
+        ])->saveOrFail();
+
+        $this->loginTarget($target);
+
+        $this->get(route('academy.invitations.inbox'))
+            ->assertOk()
+            ->assertViewHas(
+                'invitations',
+                fn ($items) => $items->total() === 0
+            );
+    }
+
+    public function test_invitation_inbox_hides_expired_invitation(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $invitation = $this->createInvitation($target);
+
+        $invitation->forceFill([
+            'expires_at' => now()->subSecond(),
+        ])->saveOrFail();
+
+        $this->loginTarget($target);
+
+        $this->get(route('academy.invitations.inbox'))
+            ->assertOk()
+            ->assertViewHas(
+                'invitations',
+                fn ($items) => $items->total() === 0
+            );
+    }
+
+    public function test_pending_invitation_is_discoverable_from_dashboard(): void
+    {
+        $this->loginAs();
+
+        $target = $this->targetAccount();
+
+        $this->createInvitation($target);
+
+        $this->loginTarget($target);
+
+        $this->get(route('dashboard'))
+            ->assertRedirect(
+                route('academy.invitations.inbox')
+            );
+    }
+
+    public function test_developer_cannot_open_invitation_inbox(): void
+    {
+        $developer = $this->targetAccount();
+        $developer->assignRole('developer');
+
+        $this->loginTarget($developer);
+
+        $this->getJson(
+            route('academy.invitations.inbox')
+        )->assertForbidden();
+    }
+
+    public function test_invitation_inbox_remains_feature_locked(): void
+    {
+        $this->loginTarget(
+            $this->targetAccount()
+        );
+
+        config([
+            'organization.authorization_enabled' => false,
+        ]);
+
+        $this->getJson(
+            route('academy.invitations.inbox')
+        )->assertNotFound();
+    }
 }

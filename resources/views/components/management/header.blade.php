@@ -94,6 +94,20 @@
 
             <div class="profile-dropdown">
 
+                @if(app(\App\Services\AcademyInvitationService::class)->canViewInbox(request()))
+                    <a href="{{ route('academy.invitations.inbox') }}"
+                       class="profile-menu-item">
+                        <x-management.icon name="users" />
+
+                        <span
+                            data-en="Academy Invitations"
+                            data-zh="道馆邀请">
+                            Academy Invitations
+                        </span>
+                    </a>
+                @endif
+
+
                 <div class="profile-dropdown-info">
 
                     <strong>{{ auth()->user()->name }}</strong>
