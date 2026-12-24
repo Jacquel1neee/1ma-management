@@ -8,6 +8,33 @@ return [
 
     'modules' => [
 
+        'academy_invitation' => [
+            'actions' => [
+                'created',
+                'accepted',
+                'revoked',
+            ],
+            'fields' => [
+                'target_user_id',
+                'role',
+                'status',
+                'expires_at',
+            ],
+        ],
+
+        'developer_grant' => [
+            'actions' => [
+                'created',
+                'revoked',
+            ],
+            'fields' => [
+                'developer_user_id',
+                'permissions',
+                'status',
+                'expires_at',
+            ],
+        ],
+
         'academy_logo' => [
             'actions' => ['updated'],
             'fields' => ['logo_light', 'logo_dark'],

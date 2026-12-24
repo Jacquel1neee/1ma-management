@@ -220,3 +220,5 @@ Route::middleware(['auth'])
 // Academy settings remain unavailable until tenant authorization
 // has passed the production cutover checkpoint.
 require __DIR__.'/academy-settings.php';
+
+require __DIR__.'/academy-ownership.php';

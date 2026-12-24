@@ -3,6 +3,14 @@
 @section('title', 'Academy Settings | 1MA Digital')
 
 @section('content')
+
+<div class="mx-auto max-w-5xl px-4 pt-4">
+    <a href="{{ route('academy.ownership.show') }}"
+       class="inline-block rounded-lg border px-4 py-2">
+        Ownership &amp; Authorization / 所有权与授权
+    </a>
+</div>
+
 <main class="mx-auto max-w-4xl space-y-6 p-4 sm:p-8">
     <header>
         <a href="{{ route('admin.dashboard') }}"
