@@ -27,7 +27,15 @@
         You have successfully signed in.
     </p>
 
-    <form method="POST"
+
+        <a href="{{ route('account.role.select') }}"
+           class="role-switch-back"
+           data-en="Switch role"
+           data-zh="切换身份">
+            Switch role
+        </a>
+
+        <form method="POST"
           action="{{ route('logout') }}"
           class="auth-form">
 

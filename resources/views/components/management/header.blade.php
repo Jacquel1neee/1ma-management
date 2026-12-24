@@ -60,9 +60,7 @@
                     <strong>{{ auth()->user()->name }}</strong>
 
                     <small>
-                        {{ auth()->user()->getRoleNames()->map(
-                            fn ($role) => ucfirst($role)
-                        )->implode(' / ') }}
+                        {{ ucfirst(request()->attributes->get('active_role') ?? 'Unknown') }}
                     </small>
 
                 </span>
@@ -79,23 +77,16 @@
 
                 </div>
 
-                @if(auth()->user()->hasAnyRole([
-                    'parent', 'student', 'customer'
-                ]))
 
-                    <a href="{{ route('member.dashboard') }}"
-                       class="profile-menu-item">
+                <a href="{{ route('account.role.select') }}"
+                   class="profile-menu-item">
+                    <x-management.icon name="users" />
+                    <span data-en="Switch role"
+                          data-zh="切换身份">
+                        Switch role
+                    </span>
+                </a>
 
-                        <x-management.icon name="users" />
-
-                        <span data-en="Member Portal"
-                              data-zh="会员中心">
-                            Member Portal
-                        </span>
-
-                    </a>
-
-                @endif
 
                 <form method="POST"
                       action="{{ route('logout') }}">

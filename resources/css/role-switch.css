@@ -1,0 +1,68 @@
+.role-switch-options {
+    display: grid;
+    gap: 10px;
+    margin: 12px 0 20px;
+}
+
+.role-switch-option {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 16px;
+    border: 1px solid var(--border, #a1a1aa);
+    border-radius: 12px;
+    cursor: pointer;
+}
+
+.role-switch-option:has(input:checked) {
+    border-color: #df2029;
+    background: rgba(223, 32, 41, .06);
+}
+
+.role-switch-option input {
+    width: 18px;
+    height: 18px;
+    accent-color: #df2029;
+    flex-shrink: 0;
+}
+
+.role-switch-name {
+    display: grid;
+    gap: 4px;
+}
+
+.role-switch-name small {
+    color: #df2029;
+    font-size: 12px;
+}
+
+.role-switch-password {
+    width: 100%;
+    min-height: 48px;
+    border: 1px solid var(--border, #a1a1aa);
+    border-radius: 10px;
+    padding: 12px;
+    background: transparent;
+    color: inherit;
+    font-size: 16px;
+}
+
+.role-switch-back {
+    display: block;
+    width: 100%;
+    text-align: center;
+    padding: 12px;
+    margin-top: 10px;
+    color: inherit;
+    background: transparent;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+.role-switch-error {
+    border: 1px solid #df2029;
+    color: #df2029;
+    padding: 12px;
+    border-radius: 10px;
+    margin: 12px 0;
+}

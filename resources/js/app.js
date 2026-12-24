@@ -1,3 +1,5 @@
+import './force-password.js';
+
 // 1MA Digital — Shared UI Preferences
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -112,6 +114,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const locale = languages.get(language);
 
         root.lang = locale?.htmlLang || 'en';
+
+        // Translate input placeholders.
+        document.querySelectorAll('[data-placeholder-en]')
+            .forEach(element => {
+                const translation =
+                    element.getAttribute(`data-placeholder-${language}`)
+                    ?? element.getAttribute('data-placeholder-en');
+
+                if (translation !== null) {
+                    element.setAttribute('placeholder', translation);
+                }
+            });
+
 
         document.querySelectorAll('[data-en]')
             .forEach(element => {

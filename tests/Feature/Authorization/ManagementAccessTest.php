@@ -5,11 +5,12 @@ namespace Tests\Feature\Authorization;
 use App\Models\User;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\InteractsWithActiveRoles;
 use Tests\TestCase;
 
 class ManagementAccessTest extends TestCase
 {
-    use RefreshDatabase;
+    use InteractsWithActiveRoles, RefreshDatabase;
 
     protected function setUp(): void
     {
@@ -37,7 +38,9 @@ class ManagementAccessTest extends TestCase
 
             $user->assignRole($role);
 
-            $this->actingAs($user)
+            $this->activateRole($user);
+
+            $this
                 ->get('/admin')
                 ->assertOk();
         }
@@ -55,7 +58,9 @@ class ManagementAccessTest extends TestCase
 
             $user->assignRole($role);
 
-            $this->actingAs($user)
+            $this->activateRole($user);
+
+            $this
                 ->get('/admin')
                 ->assertForbidden();
         }
@@ -65,7 +70,9 @@ class ManagementAccessTest extends TestCase
     {
         $user = User::factory()->create();
 
-        $this->actingAs($user)
+        $this->activateRole($user);
+
+        $this
             ->get('/admin')
             ->assertForbidden();
     }
@@ -76,7 +83,11 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('coach');
 
-        $this->actingAs($user)
+        $this->activateRole($user);
+
+        $this->activateRole($user);
+
+        $this
             ->get('/dashboard')
             ->assertRedirect(route('admin.dashboard'));
     }
@@ -87,7 +98,9 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('parent');
 
-        $this->actingAs($user)
+        $this->activateRole($user);
+
+        $this
             ->get('/dashboard')
             ->assertRedirect(route('member.dashboard'));
     }
@@ -98,7 +111,9 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('parent');
 
-        $this->actingAs($user)
+        $this->activateRole($user);
+
+        $this
             ->get('/member')
             ->assertOk();
     }
@@ -109,23 +124,29 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('coach');
 
-        $this->actingAs($user)
+        $this->activateRole($user);
+
+        $this->activateRole($user);
+
+        $this
             ->get('/member')
             ->assertForbidden();
     }
 
-    public function test_coach_can_also_have_parent_role(): void
+    public function test_coach_and_parent_portals_are_isolated(): void
     {
         $user = User::factory()->create();
-
         $user->assignRole(['coach', 'parent']);
 
-        $this->actingAs($user)
-            ->get('/admin')
-            ->assertOk();
+        $this->activateRole($user, 'parent');
 
-        $this->get('/member')
-            ->assertOk();
+        $this->get('/admin')->assertForbidden();
+        $this->get('/member')->assertOk();
+
+        $this->activateRole($user, 'coach');
+
+        $this->get('/admin')->assertOk();
+        $this->get('/member')->assertForbidden();
     }
 
     public function test_coach_has_limited_payroll_permissions(): void
@@ -133,6 +154,8 @@ class ManagementAccessTest extends TestCase
         $user = User::factory()->create();
 
         $user->assignRole('coach');
+
+        $this->activateRole($user);
 
         $this->assertTrue(
             $user->can('payroll.view-own')
@@ -153,6 +176,8 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('coach');
 
+        $this->activateRole($user);
+
         $this->assertFalse(
             $user->can('staff.create-admin')
         );
@@ -167,6 +192,8 @@ class ManagementAccessTest extends TestCase
         $user = User::factory()->create();
 
         $user->assignRole('admin');
+
+        $this->activateRole($user);
 
         $this->assertTrue(
             $user->can('staff.create-admin')
@@ -187,11 +214,13 @@ class ManagementAccessTest extends TestCase
 
         $user->assignRole('coach');
 
+        $this->activateRole($user);
+
         $this->assertFalse(
             $user->can('payments.approve')
         );
 
-        $user->givePermissionTo('payments.approve');
+        $this->grantRolePermissions($user, 'payments.approve');
 
         $this->assertTrue(
             $user->can('payments.approve')
@@ -201,7 +230,7 @@ class ManagementAccessTest extends TestCase
             $user->can('payroll.view-all')
         );
 
-        $user->revokePermissionTo('payments.approve');
+        $user->rolePermissions()->delete();
 
         $this->assertFalse(
             $user->can('payments.approve')
