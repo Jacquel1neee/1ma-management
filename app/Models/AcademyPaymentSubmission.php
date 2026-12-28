@@ -12,4 +12,16 @@ class AcademyPaymentSubmission extends Model
     protected $table = 'academy_payment_submissions';
 
     protected $guarded = ['*'];
+
+    protected $hidden = [
+        'bank_account_snapshot',
+    ];
+
+    protected function casts(): array
+    {
+        return [
+            'bank_account_snapshot' => 'encrypted:array',
+            'actual_received_minor' => 'integer',
+        ];
+    }
 }

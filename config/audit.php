@@ -8,6 +8,29 @@ return [
 
     'modules' => [
 
+        'payment_receipts' => [
+            'actions' => [
+                'receipt_confirmed',
+                'payer_authorized',
+                'payer_revoked',
+                'issue_reported',
+            ],
+            'fields' => [
+                'authorization_id',
+                'payer_user_id',
+                'recipient_user_id',
+                'is_active',
+                'submission_id',
+                'payment_id',
+                'invoice_id',
+                'status',
+                'invoice_status',
+                'actual_received_minor',
+                'currency',
+                'issue_code',
+            ],
+        ],
+
         'membership_finance' => [
             'actions' => [
                 'plan_created',

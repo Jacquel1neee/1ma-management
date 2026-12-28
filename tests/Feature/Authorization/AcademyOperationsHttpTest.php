@@ -2,8 +2,10 @@
 
 namespace Tests\Feature\Authorization;
 
+use App\Http\Middleware\EnsureAcademySettingsEnabled;
 use App\Models\AcademyClassSession;
 use App\Models\AcademyCoachProfile;
+use App\Models\AcademyPaymentSubmission;
 use App\Models\Organization;
 use App\Models\OrganizationMembership;
 use App\Models\OrganizationUserRole;
@@ -11,11 +13,15 @@ use App\Models\ReceivingBankAccount;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\AcademyMembershipLifecycleService;
+use App\Services\AcademyPaymentReceiptService;
 use App\Services\OrganizationContext;
 use Carbon\Carbon;
+use Carbon\CarbonImmutable;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -1441,5 +1447,472 @@ class AcademyOperationsHttpTest extends TestCase
             'academy_invoice_items',
             0
         );
+    }
+
+    private function receiptFixture(
+        int $amount = 2000,
+        bool $selfPayment = false
+    ): array {
+        $owner = $this->loginAs('owner');
+
+        $payer = $selfPayment
+            ? $owner
+            : User::factory()->create();
+
+        $studentId = $this->membershipFinanceStudent();
+
+        $lifecycle = app(
+            AcademyMembershipLifecycleService::class
+        );
+
+        $planId = $lifecycle->createPlan(
+            $this->academy->id,
+            $owner->id,
+            'Receipt Acceptance Plan',
+            'rolling',
+            '130.00',
+            '50.00'
+        );
+
+        $today = CarbonImmutable::now(
+            $this->academy->timezone
+        )->toDateString();
+
+        $membershipId = $lifecycle->enroll(
+            $this->academy->id,
+            $studentId,
+            $planId,
+            $owner->id,
+            $today,
+            7
+        );
+
+        $invoiceId = DB::table('academy_invoices')
+            ->where('organization_id', $this->academy->id)
+            ->where('membership_id', $membershipId)
+            ->value('id');
+
+        $bank = new ReceivingBankAccount;
+
+        $bank->forceFill([
+            'organization_id' => $this->academy->id,
+            'recipient_user_id' => null,
+            'bank_name' => 'Testing Bank',
+            'account_holder' => 'Testing Academy',
+            'account_number' => '123456789012',
+            'account_last_four' => '9012',
+            'created_by' => $owner->id,
+            'is_active' => true,
+            'is_default' => true,
+        ])->saveOrFail();
+
+        $submission = new AcademyPaymentSubmission;
+
+        $submission->forceFill([
+            'organization_id' => $this->academy->id,
+            'invoice_id' => $invoiceId,
+            'amount_minor' => $amount,
+            'currency' => $this->academy->currency,
+            'transferred_on' => $today,
+            'transfer_reference' => 'TEST-'.Str::random(16),
+            'proof_path' => 'testing/receipt.jpg',
+            'proof_sha256' => hash('sha256', 'receipt-test'),
+            'status' => 'pending',
+            'submitted_by' => $payer->id,
+            'recipient_user_id' => $owner->id,
+            'receiving_bank_account_id' => $bank->id,
+            'bank_account_snapshot' => [
+                'bank_name' => 'Testing Bank',
+                'account_holder' => 'Testing Academy',
+                'account_number' => '123456789012',
+            ],
+        ])->saveOrFail();
+
+        return [
+            $owner,
+            $payer,
+            $studentId,
+            (int) $invoiceId,
+            (int) $submission->id,
+            $today,
+        ];
+    }
+
+    private function registerReceiptAcceptanceRoutes(): void
+    {
+        Route::middleware([
+            'web',
+            'auth',
+            EnsureAcademySettingsEnabled::class,
+        ])->post(
+            '/__tests/payment-receipt/confirm',
+            function (Request $request) {
+                try {
+                    $paymentId = app(
+                        AcademyPaymentReceiptService::class
+                    )->confirm(
+                        $request,
+                        (int) $request->input('organization_id'),
+                        (int) $request->input('submission_id'),
+                        (int) $request->input('actual_amount'),
+                        $request->input('received_on'),
+                        $request->input('bank_reference')
+                    );
+
+                    return response()->json([
+                        'payment_id' => $paymentId,
+                    ]);
+                } catch (\DomainException|\InvalidArgumentException $e) {
+                    return response()->json([
+                        'message' => $e->getMessage(),
+                    ], 422);
+                }
+            }
+        );
+
+        Route::middleware([
+            'web',
+            'auth',
+            EnsureAcademySettingsEnabled::class,
+        ])->post(
+            '/__tests/payment-receipt/issue',
+            function (Request $request) {
+                try {
+                    app(
+                        AcademyPaymentReceiptService::class
+                    )->reportIssue(
+                        $request,
+                        (int) $request->input('organization_id'),
+                        (int) $request->input('submission_id'),
+                        $request->input('issue_code'),
+                        $request->input('remarks'),
+                        $request->input('actual_amount')
+                    );
+
+                    return response()->json(['saved' => true]);
+                } catch (\DomainException|\InvalidArgumentException $e) {
+                    return response()->json([
+                        'message' => $e->getMessage(),
+                    ], 422);
+                }
+            }
+        );
+    }
+
+    private function receiptPayload(
+        array $fixture,
+        int $amount = 2000,
+        array $overrides = []
+    ): array {
+        return array_merge([
+            'organization_id' => $this->academy->id,
+            'submission_id' => $fixture[4],
+            'actual_amount' => $amount,
+            'received_on' => $fixture[5],
+            'bank_reference' => 'BANK-'.Str::random(16),
+        ], $overrides);
+    }
+
+    public function test_receipt_confirmation_creates_partial_payment(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertOk();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $fixture[4],
+            'status' => 'confirmed',
+            'actual_received_minor' => 2000,
+            'reviewed_by' => $fixture[0]->id,
+        ]);
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture[3],
+            'status' => 'partial',
+        ]);
+
+        $this->assertDatabaseHas('academy_payments', [
+            'organization_id' => $this->academy->id,
+            'submission_id' => $fixture[4],
+            'amount_minor' => 2000,
+            'confirmed_by' => $fixture[0]->id,
+        ]);
+
+        $this->assertDatabaseHas('academy_payment_allocations', [
+            'organization_id' => $this->academy->id,
+            'invoice_id' => $fixture[3],
+            'amount_minor' => 2000,
+        ]);
+
+        $this->assertDatabaseHas('academy_payment_receipt_events', [
+            'submission_id' => $fixture[4],
+            'event_type' => 'receipt_confirmed',
+            'previous_status' => 'pending',
+            'new_status' => 'confirmed',
+        ]);
+
+        $this->assertDatabaseHas('audit_logs', [
+            'organization_id' => $this->academy->id,
+            'actor_id' => $fixture[0]->id,
+            'module' => 'payment_receipts',
+            'action' => 'receipt_confirmed',
+        ]);
+
+        $balances = app(
+            AcademyMembershipLifecycleService::class
+        )->balances(
+            $this->academy->id,
+            $fixture[2],
+            $fixture[5]
+        );
+
+        $this->assertSame(
+            16000,
+            $balances[$this->academy->currency]['outstanding_minor']
+        );
+    }
+
+    public function test_receipt_full_payment_marks_invoice_paid(): void
+    {
+        $fixture = $this->receiptFixture(18000);
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture, 18000)
+        )->assertOk();
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture[3],
+            'status' => 'paid',
+        ]);
+
+        $this->assertDatabaseCount('academy_payments', 1);
+        $this->assertDatabaseCount('academy_payment_allocations', 1);
+    }
+
+    public function test_receipt_cannot_be_confirmed_twice(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $payload = $this->receiptPayload($fixture);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $payload
+        )->assertOk();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $payload
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 1);
+        $this->assertDatabaseCount('academy_payment_allocations', 1);
+        $this->assertDatabaseCount('academy_payment_receipt_events', 1);
+    }
+
+    public function test_receipt_payer_cannot_confirm_own_payment(): void
+    {
+        $fixture = $this->receiptFixture(2000, true);
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_receipt_events', 0);
+    }
+
+    public function test_receipt_requires_designated_recipient(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        DB::table('academy_payment_submissions')
+            ->where('id', $fixture[4])
+            ->update([
+                'recipient_user_id' => $fixture[1]->id,
+            ]);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_receipt_rejects_external_organization_context(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $external = $this->externalAcademy();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture, 2000, [
+                'organization_id' => $external->id,
+            ])
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_receipt_rejects_external_bank_account(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $external = $this->externalAcademy();
+
+        $bank = new ReceivingBankAccount;
+
+        $bank->forceFill([
+            'organization_id' => $external->id,
+            'recipient_user_id' => null,
+            'bank_name' => 'External Bank',
+            'account_holder' => 'External Academy',
+            'account_number' => '987654321098',
+            'account_last_four' => '1098',
+            'created_by' => $fixture[0]->id,
+            'is_active' => true,
+            'is_default' => true,
+        ])->saveOrFail();
+
+        DB::table('academy_payment_submissions')
+            ->where('id', $fixture[4])
+            ->update([
+                'receiving_bank_account_id' => $bank->id,
+            ]);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_receipt_amount_mismatch_requires_dispute(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture, 1000)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $fixture[4],
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_receipt_overpayment_is_not_allocated(): void
+    {
+        $fixture = $this->receiptFixture(20000);
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture, 20000)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+    }
+
+    public function test_receipt_dispute_preserves_debt_and_history(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        $this->postJson(
+            '/__tests/payment-receipt/issue',
+            $this->receiptPayload($fixture, 0, [
+                'issue_code' => 'not_received',
+                'remarks' => 'Bank transfer not received.',
+            ])
+        )->assertOk();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $fixture[4],
+            'status' => 'disputed',
+            'issue_code' => 'not_received',
+            'actual_received_minor' => 0,
+        ]);
+
+        $this->assertDatabaseHas('academy_payment_receipt_events', [
+            'submission_id' => $fixture[4],
+            'event_type' => 'issue_reported',
+            'new_status' => 'disputed',
+        ]);
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture[3],
+            'status' => 'issued',
+            'total_minor' => 18000,
+        ]);
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertUnprocessable();
+    }
+
+    public function test_receipt_audit_failure_rolls_back_entire_payment(): void
+    {
+        $fixture = $this->receiptFixture();
+
+        $this->registerReceiptAcceptanceRoutes();
+
+        config([
+            'audit.modules.payment_receipts.actions' => [],
+        ]);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->receiptPayload($fixture)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+        $this->assertDatabaseCount('academy_payment_receipt_events', 0);
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $fixture[4],
+            'status' => 'pending',
+            'reviewed_by' => null,
+        ]);
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture[3],
+            'status' => 'issued',
+        ]);
     }
 }
