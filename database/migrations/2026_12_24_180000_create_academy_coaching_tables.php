@@ -107,13 +107,13 @@ return new class extends Migration
                     'organization_id',
                     'coach_profile_id',
                     'starts_at_utc',
-                ]);
+                ], 'idx_08a142b77a41d4aa');
 
                 $table->index([
                     'organization_id',
                     'status',
                     'starts_at_utc',
-                ]);
+                ], 'idx_c8dc6441e77371a9');
             }
         );
     }

@@ -81,7 +81,7 @@ return new class extends Migration
                     'organization_id',
                     'developer_user_id',
                     'expires_at',
-                ]);
+                ], 'idx_1e418f33426bc3a4');
             }
         );
     }

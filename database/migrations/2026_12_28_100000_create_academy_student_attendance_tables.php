@@ -44,7 +44,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'class_session_id',
-                ])->references([
+                ], 'fk_4c7b0a5966278db5')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_class_sessions')
@@ -80,7 +80,7 @@ return new class extends Migration
                     'organization_id',
                     'class_session_id',
                     'student_id',
-                ]);
+                ], 'uq_70cec74a62aa8865');
 
                 $table->index([
                     'organization_id',

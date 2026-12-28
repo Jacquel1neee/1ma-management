@@ -57,7 +57,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'original_session_id',
-                ])->references([
+                ], 'fk_0466bbf0bd8845db')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_class_sessions')
@@ -66,7 +66,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'replacement_session_id',
-                ])->references([
+                ], 'fk_6f9853605052d91e')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_class_sessions')
@@ -83,12 +83,12 @@ return new class extends Migration
                 $table->unique([
                     'organization_id',
                     'original_session_id',
-                ]);
+                ], 'uq_2d60181c92b1bc83');
 
                 $table->unique([
                     'organization_id',
                     'replacement_session_id',
-                ]);
+                ], 'uq_ce5dab58a86a11d2');
             }
         );
 
@@ -108,7 +108,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'coach_profile_id',
-                ])->references([
+                ], 'fk_9bed3deb53327521')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_coach_profiles')
@@ -144,7 +144,7 @@ return new class extends Migration
                     'organization_id',
                     'period_month',
                     'coach_profile_id',
-                ]);
+                ], 'idx_c7caf843d1f5d70b');
             }
         );
 
@@ -168,7 +168,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'settlement_id',
-                ])->references([
+                ], 'fk_69e3c4511380a496')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_payroll_settlements')
@@ -177,7 +177,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'class_session_id',
-                ])->references([
+                ], 'fk_cb40b23ee878fff1')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_class_sessions')
@@ -190,7 +190,7 @@ return new class extends Migration
                 $table->unique([
                     'organization_id',
                     'class_session_id',
-                ]);
+                ], 'uq_ea5d88d9d679218d');
             }
         );
     }

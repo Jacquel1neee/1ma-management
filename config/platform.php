@@ -2,7 +2,7 @@
 
 return [
 
-    'monitoring_enabled' => false,
+    'monitoring_enabled' => env('APP_ENV') === 'local' && (bool) env('LOCAL_PLATFORM_MONITORING', false),
 
     'session_key' => '1ma.platform_context',
 

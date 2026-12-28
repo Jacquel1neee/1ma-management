@@ -54,31 +54,124 @@
     </div>
 
     <nav class="sidebar-navigation">
-            @if(
-                \Illuminate\Support\Facades\Route::has('academy.settings.show')
-                && auth()->check()
-                && app(\App\Services\AcademyOwnershipService::class)
-                    ->canManageOwnership(auth()->user())
-            )
-                <a href="{{ route('academy.settings.show') }}"
-                   class="sidebar-link">
-                    <span data-en="Academy Settings"
-                          data-zh="道馆设置">
-                        Academy Settings
-                    </span>
-                </a>
-            @endif
+        @php
+            $activeRole = request()
+                ->attributes
+                ->get('active_role');
 
+            $academyEnabled =
+                config('organization.authorization_enabled', false)
+                && auth()->check()
+                && !auth()->user()->isDeveloper()
+                && in_array(
+                    $activeRole,
+                    ['owner', 'admin', 'coach'],
+                    true
+                );
+
+            $academyNavigation = [
+                'Coaches' => [
+                    'route' => 'academy.coaching.index',
+                    'patterns' => [
+                        'academy.coaching.*',
+                        'academy.operations.schedule',
+                    ],
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+
+                'Attendance' => [
+                    'route' => 'academy.attendance.index',
+                    'patterns' => [
+                        'academy.attendance.*',
+                        'academy.operations.history',
+                    ],
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+
+                'Teaching Records' => [
+                    'route' => 'academy.teaching.index',
+                    'patterns' => ['academy.teaching.*'],
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+
+                'Payroll' => [
+                    'route' => 'academy.operations.payroll',
+                    'patterns' => ['academy.operations.payroll'],
+                    'roles' => ['owner', 'coach'],
+                ],
+
+                'Settings' => [
+                    'route' => 'academy.settings.show',
+                    'patterns' => [
+                        'academy.settings.*',
+                        'academy.ownership.*',
+                    ],
+                    'roles' => ['owner'],
+                ],
+            ];
+        @endphp
 
         @foreach(config('management.navigation', []) as $item)
 
-            @can($item['permission'])
+            @php
+                $menuRoute = $item['route'];
+                $menuPatterns = [$item['route']];
 
-                @if(\Illuminate\Support\Facades\Route::has($item['route']))
+                $menuVisible =
+                    \Illuminate\Support\Facades\Gate::allows(
+                        $item['permission']
+                    );
 
-                    <a href="{{ route($item['route']) }}"
-                       class="sidebar-link {{ request()->routeIs($item['route']) ? 'active' : '' }}"
-                       @if(request()->routeIs($item['route']))
+                $menuAvailable =
+                    \Illuminate\Support\Facades\Route::has(
+                        $menuRoute
+                    );
+
+                $mapped =
+                    $academyNavigation[$item['label']] ?? null;
+
+                if ($mapped !== null && $academyEnabled) {
+
+                    $allowed = in_array(
+                        $activeRole,
+                        $mapped['roles'],
+                        true
+                    );
+
+                    $menuVisible = $allowed;
+                    $menuRoute = $mapped['route'];
+                    $menuPatterns = $mapped['patterns'];
+
+                    $menuAvailable =
+                        $allowed
+                        && \Illuminate\Support\Facades\Route::has(
+                            $menuRoute
+                        );
+
+                    if ($item['label'] === 'Settings') {
+
+                        $menuVisible =
+                            $menuVisible
+                            || \Illuminate\Support\Facades\Gate::allows(
+                                $item['permission']
+                            );
+
+                        $menuAvailable =
+                            $menuAvailable
+                            && app(
+                                \App\Services\AcademyOwnershipService::class
+                            )->canManageOwnership(auth()->user());
+                    }
+                }
+            @endphp
+
+            @if($menuVisible)
+
+                @if($menuAvailable)
+
+                    <a href="{{ route($menuRoute) }}"
+                       class="sidebar-link {{ request()->routeIs(...$menuPatterns) ? 'active' : '' }}"
+                       @if(request()->routeIs(...$menuPatterns))
                            aria-current="page"
                        @endif>
 
@@ -113,102 +206,9 @@
 
                 @endif
 
-            @endcan
+            @endif
 
         @endforeach
-
-        @php
-            $academyMenuRole = request()->attributes->get('active_role');
-
-            $academyMenuEnabled =
-                config('organization.authorization_enabled', false)
-                && auth()->check()
-                && !auth()->user()->isDeveloper()
-                && in_array(
-                    $academyMenuRole,
-                    ['owner', 'admin', 'coach'],
-                    true
-                );
-
-            $academyMenuItems = [
-                [
-                    'route' => 'academy.coaching.index',
-                    'pattern' => 'academy.coaching.*',
-                    'label' => 'Coaching & Classes',
-                    'zh' => '教练与课程',
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
-                [
-                    'route' => 'academy.operations.schedule',
-                    'pattern' => 'academy.operations.schedule',
-                    'label' => 'Schedule & Holidays',
-                    'zh' => '课堂与假期',
-                    'roles' => ['owner', 'admin'],
-                ],
-                [
-                    'route' => 'academy.attendance.index',
-                    'pattern' => 'academy.attendance.*',
-                    'label' => 'Student Attendance',
-                    'zh' => '学生出席记录',
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
-                [
-                    'route' => 'academy.teaching.index',
-                    'pattern' => 'academy.teaching.*',
-                    'label' => 'Coach Attendance',
-                    'zh' => '教练教学记录',
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
-                [
-                    'route' => 'academy.operations.payroll',
-                    'pattern' => 'academy.operations.payroll',
-                    'label' => 'Payroll',
-                    'zh' => '薪资管理',
-                    'roles' => ['owner', 'coach'],
-                ],
-                [
-                    'route' => 'academy.ownership.show',
-                    'pattern' => 'academy.ownership.*',
-                    'label' => 'Academy Ownership',
-                    'zh' => '道馆所有权',
-                    'roles' => ['owner'],
-                ],
-            ];
-        @endphp
-
-        @if($academyMenuEnabled)
-            @foreach($academyMenuItems as $academyItem)
-                @if(
-                    in_array(
-                        $academyMenuRole,
-                        $academyItem['roles'],
-                        true
-                    )
-                    && \Illuminate\Support\Facades\Route::has(
-                        $academyItem['route']
-                    )
-                    && (
-                        $academyItem['route'] !== 'academy.ownership.show'
-                        || app(\App\Services\AcademyOwnershipService::class)
-                            ->canManageOwnership(auth()->user())
-                    )
-                )
-                    <a href="{{ route($academyItem['route']) }}"
-                       class="sidebar-link {{ request()->routeIs($academyItem['pattern']) ? 'active' : '' }}"
-                       @if(request()->routeIs($academyItem['pattern']))
-                           aria-current="page"
-                       @endif>
-
-                        <x-management.icon name="users" />
-
-                        <span data-en="{{ $academyItem['label'] }}"
-                              data-zh="{{ $academyItem['zh'] }}">
-                            {{ $academyItem['label'] }}
-                        </span>
-                    </a>
-                @endif
-            @endforeach
-        @endif
 
     </nav>
 

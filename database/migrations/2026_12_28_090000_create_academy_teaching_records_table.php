@@ -24,7 +24,7 @@ return new class extends Migration
                 $table->foreign([
                     'organization_id',
                     'class_session_id',
-                ])->references([
+                ], 'fk_1c8015b360394b3e')->references([
                     'organization_id',
                     'id',
                 ])->on('academy_class_sessions')
