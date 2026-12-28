@@ -110,6 +110,16 @@
 
     <h1>Coach &amp; Class Management</h1>
 
+    <p>
+        <a href="{{ route('academy.teaching.index') }}">
+            Teaching Attendance
+            @if (in_array($role, ['owner', 'coach'], true))
+                &amp; Approved Payroll
+            @endif
+        </a>
+    </p>
+
+
     <p class="muted">
         {{ $academy->name }} · {{ ucfirst($role) }}
     </p>

@@ -340,6 +340,15 @@ class AcademyCoachingService
                     409
                 );
 
+                abort_if(
+                    DB::table('academy_teaching_records')
+                        ->where('organization_id', $organizationId)
+                        ->where('class_session_id', $sessionId)
+                        ->exists(),
+                    409,
+                    'A class with a teaching record cannot be cancelled.'
+                );
+
                 $session->forceFill([
                     'status' => 'cancelled',
                     'cancelled_by' => $fresh->id,

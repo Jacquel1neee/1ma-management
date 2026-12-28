@@ -7,6 +7,20 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'teaching_attendance' => [
+            'actions' => [
+                'submitted',
+                'approved',
+                'rejected',
+            ],
+            'fields' => [
+                'session_id',
+                'status',
+                'is_correction',
+                'reason',
+            ],
+        ],
+
         'coaching' => [
             'actions' => [
                 'profile_saved',

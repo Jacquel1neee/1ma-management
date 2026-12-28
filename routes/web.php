@@ -241,3 +241,5 @@ require __DIR__.'/academy-ownership.php';
 require __DIR__.'/developer-business.php';
 
 require __DIR__.'/academy-coaching.php';
+
+require __DIR__.'/academy-teaching.php';
