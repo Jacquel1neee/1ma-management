@@ -3,6 +3,9 @@
 @section('title', 'Dashboard | 1MA Digital')
 
 @section('content')
+@if(config('organization.authorization_enabled') && in_array(request()->attributes->get('active_role'), ['owner','admin','coach'], true) && !auth()->user()->isDeveloper() && \Illuminate\Support\Facades\Schema::hasColumn('receiving_bank_accounts', 'is_default'))
+<div class="mb-4"><a class="underline" href="{{ route('bank.accounts.show','personal') }}">My Bank Account Settings / 我的收款账户</a></div>
+@endif
 
 @php
     $dashboardAppearance = app(

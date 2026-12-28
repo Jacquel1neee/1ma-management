@@ -7,6 +7,10 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'bank_accounts' => [
+            'actions' => ['create', 'default', 'disable'],
+            'fields' => ['scope'],
+        ],
         'schedule_operations' => [
             'actions' => [
                 'series_created',

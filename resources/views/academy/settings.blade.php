@@ -4,6 +4,9 @@
 
 @section('content')
 <div class="academy-workspace">
+@if(\Illuminate\Support\Facades\Schema::hasColumn('receiving_bank_accounts', 'is_default'))
+<div class="mx-auto max-w-4xl p-4"><a class="underline" href="{{ route('bank.accounts.show','academy') }}">Academy Bank Accounts / 道馆收款账户</a></div>
+@endif
 
 <div class="mx-auto max-w-5xl px-4 pt-4">
     <a href="{{ route('academy.ownership.show') }}"

@@ -7,6 +7,7 @@ use App\Models\AcademyCoachProfile;
 use App\Models\Organization;
 use App\Models\OrganizationMembership;
 use App\Models\OrganizationUserRole;
+use App\Models\ReceivingBankAccount;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\OrganizationContext;
@@ -993,5 +994,22 @@ class AcademyOperationsHttpTest extends TestCase
         $this->get(
             route('academy.operations.schedule')
         )->assertNotFound();
+    }
+
+    public function test_bank_account_scope_and_password(): void
+    {
+        $actor = $this->loginAs('coach');
+        $data = ['organization_id' => $this->academy->id, 'operation' => 'create', 'bank_name' => 'Test Bank', 'account_holder' => 'Synthetic Holder', 'account_number' => '000123456789', 'password' => 'password'];
+        $this->post(route('bank.accounts.change', 'academy'), $data)->assertForbidden();
+        $this->post(route('bank.accounts.change', 'personal'), array_replace($data, ['password' => 'incorrect']))->assertForbidden();
+        $this->post(route('bank.accounts.change', 'personal'), $data)->assertRedirect(route('bank.accounts.show', 'personal'));
+        $account = ReceivingBankAccount::query()->sole();
+        $this->assertEquals($actor->id, $account->recipient_user_id);
+        $this->assertEquals('000123456789', $account->account_number);
+        $this->assertNotEquals('000123456789', $account->getRawOriginal('account_number'));
+        $this->get(route('bank.accounts.show', 'personal'))->assertOk()->assertDontSee('000123456789');
+        $this->loginAs('coach');
+        $this->post(route('bank.accounts.change', 'personal'), ['organization_id' => $this->academy->id, 'operation' => 'disable', 'account_id' => $account->id, 'password' => 'password'])->assertNotFound();
+        $this->assertTrue($account->fresh()->is_active);
     }
 }
