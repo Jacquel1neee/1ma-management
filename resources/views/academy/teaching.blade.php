@@ -1,105 +1,11 @@
-<!DOCTYPE html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex, nofollow">
+@extends('layouts.management')
 
-    <title>{{ $academy->name }} — Teaching Attendance</title>
+@section('title', 'Teaching Records | 1MA Digital')
 
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
+@section('content')
 
-    <style>
-        :root {
-            color-scheme: light dark;
-            font-family: system-ui, sans-serif;
-        }
+<div class="academy-workspace">
 
-        body {
-            margin: 0;
-            background: Canvas;
-            color: CanvasText;
-        }
-
-        main {
-            width: min(1000px, calc(100% - 32px));
-            margin: 30px auto;
-        }
-
-        .panel {
-            border: 1px solid #8885;
-            border-radius: 14px;
-            padding: 18px;
-            margin: 18px 0;
-        }
-
-        .row {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 12px;
-            justify-content: space-between;
-        }
-
-        .muted {
-            opacity: .7;
-        }
-
-        .amount {
-            font-size: 24px;
-            font-weight: 700;
-        }
-
-        input,
-        textarea,
-        select,
-        button {
-            padding: 12px;
-            border-radius: 8px;
-            font: inherit;
-            box-sizing: border-box;
-        }
-
-        textarea {
-            width: 100%;
-            border: 1px solid #8888;
-        }
-
-        button {
-            border: 0;
-            background: #202020;
-            color: white;
-            cursor: pointer;
-        }
-
-        form {
-            margin-top: 12px;
-        }
-
-        .status {
-            display: inline-block;
-            padding: 6px 10px;
-            border: 1px solid #8885;
-            border-radius: 8px;
-            font-size: 13px;
-        }
-
-        .approved {
-            color: #15803d;
-        }
-
-        .pending {
-            color: #a16207;
-        }
-
-        .rejected {
-            color: #b91c1c;
-        }
-    </style>
-</head>
-<body>
-<main>
     <a href="{{ route('academy.coaching.index') }}">
         ← Coach &amp; Class Management
     </a>
@@ -124,13 +30,13 @@
     </form>
 
     @if (session('status'))
-        <p role="status" class="panel">
+        <p role="status" class="dashboard-panel panel">
             {{ session('status') }}
         </p>
     @endif
 
     @if ($errors->any())
-        <div role="alert" class="panel rejected">
+        <div role="alert" class="dashboard-panel panel rejected">
             @foreach ($errors->all() as $error)
                 <p>{{ $error }}</p>
             @endforeach
@@ -138,7 +44,7 @@
     @endif
 
     @if (in_array($role, ['owner', 'coach'], true))
-        <section class="panel">
+        <section class="dashboard-panel panel">
             <h2>Approved Payroll</h2>
 
             @forelse ($payroll as $item)
@@ -185,7 +91,7 @@
             $now = \Carbon\CarbonImmutable::now('UTC');
         @endphp
 
-        <article class="panel">
+        <article class="dashboard-panel panel">
             <div class="row">
                 <h2>{{ $session->title }}</h2>
 
@@ -300,7 +206,7 @@
             @endif
         </article>
     @empty
-        <section class="panel">
+        <section class="dashboard-panel panel">
             No classes in this month.
         </section>
     @endforelse
@@ -308,6 +214,7 @@
     @if ($sessions->hasPages())
         {{ $sessions->links() }}
     @endif
-</main>
-</body>
-</html>
+
+</div>
+
+@endsection

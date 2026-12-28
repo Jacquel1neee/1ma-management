@@ -1,108 +1,11 @@
-<!DOCTYPE html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex, nofollow">
+@extends('layouts.management')
 
-    <title>{{ $academy->name }} — Coaching</title>
+@section('title', 'Coaches | 1MA Digital')
 
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
+@section('content')
 
-    <style>
-        :root {
-            color-scheme: light dark;
-            font-family: system-ui, sans-serif;
-        }
+<div class="academy-workspace">
 
-        body {
-            margin: 0;
-            background: Canvas;
-            color: CanvasText;
-        }
-
-        .workspace {
-            width: min(1100px, calc(100% - 32px));
-            margin: 32px auto;
-        }
-
-        .panel {
-            border: 1px solid #8885;
-            border-radius: 12px;
-            margin: 20px 0;
-            padding: 20px;
-        }
-
-        .form-grid {
-            display: grid;
-            grid-template-columns:
-                repeat(auto-fit, minmax(200px, 1fr));
-            gap: 14px;
-        }
-
-        label {
-            display: grid;
-            gap: 6px;
-            font-size: 14px;
-        }
-
-        input,
-        select,
-        button {
-            box-sizing: border-box;
-            min-height: 42px;
-            padding: 10px;
-            font: inherit;
-            border-radius: 7px;
-        }
-
-        input,
-        select {
-            width: 100%;
-            border: 1px solid #8888;
-            background: Canvas;
-            color: CanvasText;
-        }
-
-        button {
-            border: 0;
-            background: #202020;
-            color: #fff;
-            cursor: pointer;
-            margin-top: 14px;
-        }
-
-        .scroll-table {
-            overflow-x: auto;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            text-align: left;
-        }
-
-        td,
-        th {
-            padding: 12px;
-            border-bottom: 1px solid #8884;
-            white-space: nowrap;
-        }
-
-        .muted {
-            opacity: .7;
-        }
-
-        .notice {
-            padding: 14px;
-            border: 1px solid #8885;
-            border-radius: 8px;
-        }
-    </style>
-</head>
-<body>
-<main class="workspace">
 
     <a href="{{ route('dashboard', ['skip_invitations' => 1]) }}">
         ← Dashboard
@@ -163,7 +66,7 @@
     @endif
 
     @if ($role === 'owner')
-        <section class="panel">
+        <section class="dashboard-panel panel">
             <h2>Coach profile</h2>
 
             <form method="POST"
@@ -224,7 +127,7 @@
     @endif
 
     @if (in_array($role, ['owner', 'coach'], true))
-        <section class="panel">
+        <section class="dashboard-panel panel">
             <h2>
                 {{ $role === 'owner' ? 'Coach profiles' : 'My coach profile' }}
             </h2>
@@ -269,7 +172,7 @@
     @endif
 
     @if (in_array($role, ['owner', 'admin'], true))
-        <section class="panel">
+        <section class="dashboard-panel panel">
             <h2>Schedule class</h2>
 
             <p class="muted">
@@ -323,7 +226,7 @@
         </section>
     @endif
 
-    <section class="panel">
+    <section class="dashboard-panel panel">
         <h2>{{ $role === 'coach' ? 'My classes' : 'Class schedule' }}</h2>
 
         <div class="scroll-table">
@@ -422,6 +325,7 @@
         @endif
     </section>
 
-</main>
-</body>
-</html>
+
+</div>
+
+@endsection

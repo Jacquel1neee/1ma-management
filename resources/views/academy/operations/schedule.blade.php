@@ -1,6 +1,6 @@
 @extends('academy.attendance.layout')
 
-@section('content')
+@section('academy-content')
 
 <a href="{{ route('academy.coaching.index') }}">
     ← Coach &amp; Class Management
@@ -10,7 +10,7 @@
 
 <p>{{ $academy->name }} · {{ $academy->timezone }}</p>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Weekly recurring classes</h2>
 
     <form method="POST"
@@ -73,7 +73,7 @@
     </p>
 </section>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Public holidays &amp; academy closures</h2>
 
     <p class="muted">
@@ -139,7 +139,7 @@
     </form>
 
     @foreach ($closures as $closure)
-        <div class="panel">
+        <div class="dashboard-panel panel">
             <strong>{{ $closure->closure_date }}</strong>
 
             <p>{{ $closure->reason }}</p>
@@ -166,7 +166,7 @@
     {{ $closures->links() }}
 </section>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Create a holiday exception class</h2>
 
     <p class="muted">
@@ -230,7 +230,7 @@
     </form>
 </section>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Reschedule class</h2>
 
     <form method="POST"

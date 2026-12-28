@@ -3,6 +3,7 @@
 use App\Http\Controllers\Auth\ForcePasswordChangeController;
 use App\Http\Controllers\Auth\OrganizationSwitchController;
 use App\Http\Controllers\Auth\RoleSwitchController;
+use App\Http\Controllers\Management\AcademyDashboardController;
 use App\Http\Controllers\Management\FamilyController;
 use App\Http\Controllers\Management\StaffController;
 use App\Http\Controllers\Management\StaffCreationController;
@@ -87,9 +88,9 @@ Route::middleware('auth')->group(function () {
         ->middleware([EnsureStaffRole::class, 'can:dashboard.view'])
         ->group(function () {
 
-            Route::view(
+            Route::get(
                 '/',
-                'management.dashboard'
+                AcademyDashboardController::class
             )->name('dashboard');
 
             Route::get('/students', [StudentController::class, 'index'])->name('students.index');

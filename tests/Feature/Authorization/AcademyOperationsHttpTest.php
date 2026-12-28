@@ -888,6 +888,100 @@ class AcademyOperationsHttpTest extends TestCase
         )->assertNotFound();
     }
 
+    public function test_dashboard_counts_only_local_active_students(): void
+    {
+        $this->loginAs();
+
+        $external = $this->externalAcademy();
+
+        foreach ([
+            [$this->academy, 'LOCAL-DASH-1', 'active'],
+            [$this->academy, 'LOCAL-DASH-2', 'withdrawn'],
+            [$external, 'EXT-DASH-1', 'active'],
+        ] as [$academy, $code, $status]) {
+
+            $student = new Student;
+
+            $student->forceFill([
+                'organization_id' => $academy->id,
+                'student_code' => $code,
+                'name' => $code,
+                'belt_rank' => 'white',
+                'status' => $status,
+                'joined_at' => now()->toDateString(),
+            ])->saveOrFail();
+        }
+
+        $this->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertViewHas(
+                'dashboardMetrics',
+                fn ($metrics) => $metrics['students'] === 1
+                    && $metrics['earnings'] === null
+            );
+    }
+
+    public function test_admin_dashboard_does_not_display_earnings(): void
+    {
+        $this->approveTeaching();
+
+        $this->loginAs('admin');
+
+        $this->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertViewHas(
+                'dashboardMetrics',
+                fn ($metrics) => $metrics['role'] === 'admin'
+                    && $metrics['earnings'] === null
+            )
+            ->assertDontSee('My Monthly Earnings');
+    }
+
+    public function test_coach_dashboard_shows_only_own_approved_earnings(): void
+    {
+        [$coach, $session] = $this->approveTeaching();
+
+        $this->asCoach($coach);
+
+        $this->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertViewHas(
+                'dashboardMetrics',
+                fn ($metrics) => $metrics['role'] === 'coach'
+                    && $metrics['earnings'] === 'MYR 50.00'
+            );
+
+        $other = $this->makeCoach();
+
+        $this->asCoach($other);
+
+        $this->get(route('admin.dashboard'))
+            ->assertOk()
+            ->assertViewHas(
+                'dashboardMetrics',
+                fn ($metrics) => $metrics['earnings'] === 'MYR 0.00'
+            );
+    }
+
+    public function test_academy_modules_reuse_management_layout(): void
+    {
+        $this->loginAs();
+
+        foreach ([
+            'academy.coaching.index',
+            'academy.attendance.index',
+            'academy.teaching.index',
+            'academy.operations.schedule',
+            'academy.operations.payroll',
+        ] as $route) {
+
+            $this->get(route($route))
+                ->assertOk()
+                ->assertSee('management-shell', false)
+                ->assertSee('management-sidebar', false);
+        }
+    }
+
     public function test_operations_remain_feature_locked(): void
     {
         $this->loginAs();

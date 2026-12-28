@@ -41,15 +41,19 @@
 <nav class="management-mobile-nav"
      aria-label="Mobile navigation">
 
-    @foreach($mobileItems as $item)
+    @foreach(
+        app(\App\Services\ManagementNavigationService::class)
+            ->items(request(), $mobileItems)
+        as $item
+    )
 
-        @can($item['permission'])
 
-            @if(\Illuminate\Support\Facades\Route::has($item['route']))
+
+            @if($item['available'])
 
                 <a href="{{ route($item['route']) }}"
-                   class="mobile-nav-item {{ request()->routeIs($item['route']) ? 'active' : '' }}"
-                   @if(request()->routeIs($item['route']))
+                   class="mobile-nav-item {{ $item['active'] ? 'active' : '' }}"
+                   @if($item['active'])
                        aria-current="page"
                    @endif>
 
@@ -79,7 +83,7 @@
 
             @endif
 
-        @endcan
+
 
     @endforeach
 
@@ -104,11 +108,15 @@
 
             <div class="mobile-more-grid">
 
-                @foreach(config('management.navigation', []) as $item)
+                @foreach(
+                    app(\App\Services\ManagementNavigationService::class)
+                        ->items(request(), config('management.navigation', []))
+                    as $item
+                )
 
-                    @can($item['permission'])
 
-                        @if(\Illuminate\Support\Facades\Route::has($item['route']))
+
+                        @if($item['available'])
 
                             <a href="{{ route($item['route']) }}"
                                class="mobile-more-item">
@@ -143,7 +151,7 @@
 
                         @endif
 
-                    @endcan
+
 
                 @endforeach
 

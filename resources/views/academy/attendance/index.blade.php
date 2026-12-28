@@ -1,6 +1,6 @@
 @extends('academy.attendance.layout')
 
-@section('content')
+@section('academy-content')
 
 <a href="{{ route('academy.coaching.index') }}">
     ← Coach &amp; Class Management
@@ -26,7 +26,7 @@
 </form>
 
 @if ($role === 'owner')
-    <section class="panel">
+    <section class="dashboard-panel panel">
         <h2>Correction Settings</h2>
 
         <form method="POST"
@@ -59,7 +59,7 @@
 @endif
 
 @forelse ($sessions as $session)
-    <article class="panel row">
+    <article class="dashboard-panel panel row">
         <div>
             <h3>{{ $session->title }}</h3>
 

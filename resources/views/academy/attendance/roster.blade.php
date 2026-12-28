@@ -1,6 +1,6 @@
 @extends('academy.attendance.layout')
 
-@section('content')
+@section('academy-content')
 
 <a href="{{ route('academy.attendance.index') }}">
     ← Class attendance
@@ -19,11 +19,11 @@
 </p>
 
 @if (!$canEdit)
-    <p class="panel">Attendance is read-only.</p>
+    <p class="dashboard-panel panel">Attendance is read-only.</p>
 @endif
 
 @if ($ownerOverride)
-    <p class="panel">
+    <p class="dashboard-panel panel">
         Correction window expired.
         Owner override requires a reason.
     </p>
@@ -40,7 +40,7 @@
 
 <form method="POST"
       action="{{ route('academy.attendance.save', $session->id) }}"
-      class="panel">
+      class="dashboard-panel panel">
 
     @csrf
 

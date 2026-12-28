@@ -3,6 +3,7 @@
 @section('title', 'Academy Ownership | 1MA Digital')
 
 @section('content')
+<div class="academy-workspace">
 <div class="mx-auto max-w-5xl space-y-6 p-4">
 
     <div>
@@ -302,5 +303,6 @@
             <p>The last active Owner cannot relinquish ownership.</p>
         @endif
     </section>
+</div>
 </div>
 @endsection

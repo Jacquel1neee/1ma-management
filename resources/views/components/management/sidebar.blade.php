@@ -54,157 +54,49 @@
     </div>
 
     <nav class="sidebar-navigation">
-        @php
-            $activeRole = request()
-                ->attributes
-                ->get('active_role');
 
-            $academyEnabled =
-                config('organization.authorization_enabled', false)
-                && auth()->check()
-                && !auth()->user()->isDeveloper()
-                && in_array(
-                    $activeRole,
-                    ['owner', 'admin', 'coach'],
-                    true
-                );
+        @foreach(
+            app(\App\Services\ManagementNavigationService::class)
+                ->items(request(), config('management.navigation', []))
+            as $item
+        )
 
-            $academyNavigation = [
-                'Coaches' => [
-                    'route' => 'academy.coaching.index',
-                    'patterns' => [
-                        'academy.coaching.*',
-                        'academy.operations.schedule',
-                    ],
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
+            @if($item['available'])
 
-                'Attendance' => [
-                    'route' => 'academy.attendance.index',
-                    'patterns' => [
-                        'academy.attendance.*',
-                        'academy.operations.history',
-                    ],
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
+                <a href="{{ route($item['route']) }}"
+                   class="sidebar-link {{ $item['active'] ? 'active' : '' }}"
+                   @if($item['active'])
+                       aria-current="page"
+                   @endif>
 
-                'Teaching Records' => [
-                    'route' => 'academy.teaching.index',
-                    'patterns' => ['academy.teaching.*'],
-                    'roles' => ['owner', 'admin', 'coach'],
-                ],
+                    <x-management.icon :name="$item['icon']" />
 
-                'Payroll' => [
-                    'route' => 'academy.operations.payroll',
-                    'patterns' => ['academy.operations.payroll'],
-                    'roles' => ['owner', 'coach'],
-                ],
+                    <span data-en="{{ $item['label'] }}"
+                          data-zh="{{ $item['zh'] }}">
+                        {{ $item['label'] }}
+                    </span>
 
-                'Settings' => [
-                    'route' => 'academy.settings.show',
-                    'patterns' => [
-                        'academy.settings.*',
-                        'academy.ownership.*',
-                    ],
-                    'roles' => ['owner'],
-                ],
-            ];
-        @endphp
+                </a>
 
-        @foreach(config('management.navigation', []) as $item)
+            @else
 
-            @php
-                $menuRoute = $item['route'];
-                $menuPatterns = [$item['route']];
+                <div class="sidebar-link unavailable"
+                     aria-disabled="true">
 
-                $menuVisible =
-                    \Illuminate\Support\Facades\Gate::allows(
-                        $item['permission']
-                    );
+                    <x-management.icon :name="$item['icon']" />
 
-                $menuAvailable =
-                    \Illuminate\Support\Facades\Route::has(
-                        $menuRoute
-                    );
+                    <span data-en="{{ $item['label'] }}"
+                          data-zh="{{ $item['zh'] }}">
+                        {{ $item['label'] }}
+                    </span>
 
-                $mapped =
-                    $academyNavigation[$item['label']] ?? null;
+                    <small class="coming-soon-label"
+                           data-en="Soon"
+                           data-zh="即将">
+                        Soon
+                    </small>
 
-                if ($mapped !== null && $academyEnabled) {
-
-                    $allowed = in_array(
-                        $activeRole,
-                        $mapped['roles'],
-                        true
-                    );
-
-                    $menuVisible = $allowed;
-                    $menuRoute = $mapped['route'];
-                    $menuPatterns = $mapped['patterns'];
-
-                    $menuAvailable =
-                        $allowed
-                        && \Illuminate\Support\Facades\Route::has(
-                            $menuRoute
-                        );
-
-                    if ($item['label'] === 'Settings') {
-
-                        $menuVisible =
-                            $menuVisible
-                            || \Illuminate\Support\Facades\Gate::allows(
-                                $item['permission']
-                            );
-
-                        $menuAvailable =
-                            $menuAvailable
-                            && app(
-                                \App\Services\AcademyOwnershipService::class
-                            )->canManageOwnership(auth()->user());
-                    }
-                }
-            @endphp
-
-            @if($menuVisible)
-
-                @if($menuAvailable)
-
-                    <a href="{{ route($menuRoute) }}"
-                       class="sidebar-link {{ request()->routeIs(...$menuPatterns) ? 'active' : '' }}"
-                       @if(request()->routeIs(...$menuPatterns))
-                           aria-current="page"
-                       @endif>
-
-                        <x-management.icon :name="$item['icon']" />
-
-                        <span data-en="{{ $item['label'] }}"
-                              data-zh="{{ $item['zh'] }}">
-                            {{ $item['label'] }}
-                        </span>
-
-                    </a>
-
-                @else
-
-                    <div class="sidebar-link unavailable"
-                         aria-disabled="true">
-
-                        <x-management.icon :name="$item['icon']" />
-
-                        <span data-en="{{ $item['label'] }}"
-                              data-zh="{{ $item['zh'] }}">
-                            {{ $item['label'] }}
-                        </span>
-
-                        <small class="coming-soon-label"
-                               data-en="Soon"
-                               data-zh="即将">
-                            Soon
-                        </small>
-
-                    </div>
-
-                @endif
+                </div>
 
             @endif
 

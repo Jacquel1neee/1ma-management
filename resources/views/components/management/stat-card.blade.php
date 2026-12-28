@@ -3,6 +3,8 @@
     'zh',
     'icon',
     'value' => '—',
+    'caption' => 'Awaiting data',
+    'captionZh' => '等待数据',
 ])
 
 <article class="dashboard-stat-card">
@@ -22,9 +24,9 @@
     </strong>
 
     <small class="stat-caption"
-           data-en="Awaiting data"
-           data-zh="等待数据">
-        Awaiting data
+           data-en="{{ $caption }}"
+           data-zh="{{ $captionZh }}">
+        {{ $caption }}
     </small>
 
 </article>

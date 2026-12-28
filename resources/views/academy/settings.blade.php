@@ -3,6 +3,7 @@
 @section('title', 'Academy Settings | 1MA Digital')
 
 @section('content')
+<div class="academy-workspace">
 
 <div class="mx-auto max-w-5xl px-4 pt-4">
     <a href="{{ route('academy.ownership.show') }}"
@@ -20,21 +21,21 @@
         <h1 class="mt-4 text-2xl font-bold">
             Academy Settings / 道馆设置
         </h1>
-        <p class="mt-1 text-gray-600">
+        <p class="mt-1 muted">
             {{ $profile['name'] }}
         </p>
     </header>
 
     @if(session('status'))
         <div role="status"
-             class="rounded-lg bg-green-100 p-4">
+             class="rounded-lg academy-success p-4">
             {{ session('status') }}
         </div>
     @endif
 
     @if($errors->any())
         <div role="alert"
-             class="rounded-lg bg-red-100 p-4">
+             class="rounded-lg academy-error p-4">
             <ul class="list-disc pl-5">
                 @foreach($errors->all() as $error)
                     <li>{{ $error }}</li>
@@ -43,7 +44,7 @@
         </div>
     @endif
 
-    <section class="rounded-xl bg-white p-5 shadow-sm">
+    <section class="dashboard-panel panel">
         <h2 class="mb-4 text-lg font-semibold">
             Academy Profile / 道馆资料
         </h2>
@@ -80,14 +81,14 @@
                 </select>
             </label>
 
-            <dl class="grid gap-3 rounded-lg bg-gray-50 p-4 sm:grid-cols-3">
+            <dl class="grid gap-3 rounded-lg academy-subtle p-4 sm:grid-cols-3">
                 @foreach([
                     'student_code_prefix' => 'Student Prefix',
                     'currency' => 'Currency',
                     'timezone' => 'Timezone',
                 ] as $key => $label)
                     <div>
-                        <dt class="text-sm text-gray-600">
+                        <dt class="text-sm muted">
                             {{ $label }}
                         </dt>
                         <dd class="font-medium">
@@ -97,13 +98,13 @@
                 @endforeach
             </dl>
 
-            <button class="rounded-lg bg-gray-900 px-5 py-3 text-white">
+            <button class="rounded-lg academy-primary px-5 py-3 text-white">
                 Save Profile / 保存资料
             </button>
         </form>
     </section>
 
-    <section class="rounded-xl bg-white p-5 shadow-sm">
+    <section class="dashboard-panel panel">
         <h2 class="mb-4 text-lg font-semibold">
             Branding & Contact / 品牌与联系方式
         </h2>
@@ -149,18 +150,18 @@
                 @endforeach
             </div>
 
-            <button class="rounded-lg bg-gray-900 px-5 py-3 text-white">
+            <button class="rounded-lg academy-primary px-5 py-3 text-white">
                 Save Settings / 保存设置
             </button>
         </form>
     </section>
 
-    <section class="rounded-xl bg-white p-5 shadow-sm">
+    <section class="dashboard-panel panel">
         <h2 class="mb-4 text-lg font-semibold">
             Academy Logos / 道馆标志
         </h2>
 
-        <p class="mb-4 text-sm text-gray-600">
+        <p class="mb-4 text-sm muted">
             PNG only. Maximum 2 MB, 2048 × 2048 pixels.
         </p>
 
@@ -199,7 +200,7 @@
                            required
                            class="block w-full text-sm">
 
-                    <button class="rounded-lg bg-gray-900 px-4 py-2 text-white">
+                    <button class="rounded-lg academy-primary px-4 py-2 text-white">
                         Upload / 上传
                     </button>
                 </form>
@@ -232,4 +233,5 @@
         </div>
     </section>
 </main>
+</div>
 @endsection

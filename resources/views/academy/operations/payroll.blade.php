@@ -1,6 +1,6 @@
 @extends('academy.attendance.layout')
 
-@section('content')
+@section('academy-content')
 
 <a href="{{ route('academy.teaching.index') }}">
     ← Teaching Attendance
@@ -20,11 +20,11 @@
     <button type="submit">View month</button>
 </form>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Approved unpaid salary</h2>
 
     @forelse ($unpaid as $item)
-        <article class="panel">
+        <article class="dashboard-panel panel">
             <div class="row">
                 <div>
                     <strong>{{ $item->coach_name }}</strong>
@@ -96,11 +96,11 @@
     </p>
 </section>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Payment history</h2>
 
     @forelse ($history as $item)
-        <article class="panel">
+        <article class="dashboard-panel panel">
             <div class="row">
                 <strong>{{ $item->coach_name }}</strong>
 

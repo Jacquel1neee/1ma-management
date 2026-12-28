@@ -1,6 +1,6 @@
 @extends('academy.attendance.layout')
 
-@section('content')
+@section('academy-content')
 
 <a href="{{ route('academy.attendance.index') }}">
     ← Student Attendance
@@ -9,7 +9,7 @@
 <h1>{{ $student->name }}</h1>
 <p>{{ $student->student_code }}</p>
 
-<section class="panel">
+<section class="dashboard-panel panel">
     <h2>Attendance history</h2>
 
     <div class="row">
@@ -23,7 +23,7 @@
 </section>
 
 @forelse ($records as $record)
-    <article class="panel">
+    <article class="dashboard-panel panel">
         <div class="row">
             <strong>{{ $record->title }}</strong>
 
