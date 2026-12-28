@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\AcademyCoachingService;
 use App\Services\AcademyPayrollSettlementService;
 use App\Services\AcademyScheduleOperationsService;
 use App\Services\AcademyStudentAttendanceService;
@@ -79,18 +80,52 @@ class AcademyOperationsController extends Controller
             'reason' => [
                 'required', 'string', 'max:200',
             ],
+            'keep_session_ids' => [
+                'sometimes', 'array', 'max:100',
+            ],
+            'keep_session_ids.*' => [
+                'required', 'integer', 'min:1', 'distinct',
+            ],
         ]);
 
         $service->closeDate(
             $request,
             (int) $data['organization_id'],
             $data['date'],
-            $data['reason']
+            $data['reason'],
+            $data['keep_session_ids'] ?? []
         );
 
         return back()->with(
             'status',
             'Academy closure saved.'
+        );
+    }
+
+    public function exception(
+        Request $request,
+        AcademyCoachingService $service
+    ) {
+        $data = $request->validate(
+            array_merge(
+                $this->scheduleRules(),
+                [
+                    'exception_reason' => [
+                        'required', 'string', 'max:200',
+                    ],
+                ]
+            )
+        );
+
+        $service->schedule(
+            $request,
+            $data,
+            $data['exception_reason']
+        );
+
+        return back()->with(
+            'status',
+            'Holiday exception class created. The date remains closed.'
         );
     }
 

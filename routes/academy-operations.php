@@ -22,6 +22,12 @@ Route::middleware([
             ->name('repeat');
 
         Route::post(
+            '/exceptions',
+            [AcademyOperationsController::class, 'exception']
+        )->middleware('throttle:10,1')
+            ->name('exception');
+
+        Route::post(
             '/closures',
             [AcademyOperationsController::class, 'closeDate']
         )->middleware('throttle:10,1')

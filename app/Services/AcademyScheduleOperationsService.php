@@ -105,7 +105,8 @@ class AcademyScheduleOperationsService
         Request $request,
         int $submittedOrganization,
         string $date,
-        string $reason
+        string $reason,
+        array $keepSessionIds = []
     ): void {
         [$actor, $organizationId] =
             $this->authorization->scheduler(
@@ -122,7 +123,8 @@ class AcademyScheduleOperationsService
                 $request,
                 $organizationId,
                 $date,
-                $reason
+                $reason,
+                $keepSessionIds
             ) {
                 $this->authorization->scheduler(
                     $request,
@@ -185,7 +187,43 @@ class AcademyScheduleOperationsService
                     );
                 }
 
+                $keepIds = collect($keepSessionIds)
+                    ->map(fn ($value) => (int) $value)
+                    ->unique()
+                    ->values();
+
+                $availableIds = $sessions
+                    ->pluck('id')
+                    ->map(fn ($value) => (int) $value);
+
+                abort_unless(
+                    $keepIds->diff($availableIds)->isEmpty(),
+                    422,
+                    'Selected classes must belong to this academy and date.'
+                );
+
+                $cancelledCount = 0;
+
                 foreach ($sessions as $session) {
+                    if ($keepIds->containsStrict((int) $session->id)) {
+                        $this->audit->record(
+                            module: 'schedule_operations',
+                            action: 'closure_exception_created',
+                            actor: $fresh,
+                            subject: $session,
+                            newValues: [
+                                'session_id' => $session->id,
+                                'reason' => $reason,
+                            ],
+                            request: $request,
+                            organizationId: $organizationId
+                        );
+
+                        continue;
+                    }
+
+                    $cancelledCount++;
+
                     // Reuse the existing student and teaching
                     // history protection. Any failure rolls back
                     // the entire closure operation.
@@ -226,7 +264,7 @@ class AcademyScheduleOperationsService
                     newValues: [
                         'closure_date' => $date,
                         'reason' => $reason,
-                        'class_count' => $sessions->count(),
+                        'class_count' => $cancelledCount,
                     ],
                     request: $request,
                     organizationId: $organizationId

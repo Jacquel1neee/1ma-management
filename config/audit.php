@@ -11,6 +11,7 @@ return [
             'actions' => [
                 'series_created',
                 'closure_created',
+                'closure_exception_created',
                 'closure_reopened',
                 'class_rescheduled',
             ],

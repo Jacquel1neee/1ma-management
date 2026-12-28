@@ -117,21 +117,97 @@
 
         @endforeach
 
-        @if(config('organization.authorization_enabled')
-            && auth()->check()
-            && !auth()->user()->isDeveloper()
-            && in_array(request()->attributes->get('active_role'), ['owner', 'admin', 'coach'], true))
+        @php
+            $academyMenuRole = request()->attributes->get('active_role');
 
-            <a href="{{ route('academy.coaching.index') }}"
-               class="sidebar-link {{ request()->routeIs('academy.coaching.*') ? 'active' : '' }}">
+            $academyMenuEnabled =
+                config('organization.authorization_enabled', false)
+                && auth()->check()
+                && !auth()->user()->isDeveloper()
+                && in_array(
+                    $academyMenuRole,
+                    ['owner', 'admin', 'coach'],
+                    true
+                );
 
-                <x-management.icon name="users" />
+            $academyMenuItems = [
+                [
+                    'route' => 'academy.coaching.index',
+                    'pattern' => 'academy.coaching.*',
+                    'label' => 'Coaching & Classes',
+                    'zh' => '教练与课程',
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+                [
+                    'route' => 'academy.operations.schedule',
+                    'pattern' => 'academy.operations.schedule',
+                    'label' => 'Schedule & Holidays',
+                    'zh' => '课堂与假期',
+                    'roles' => ['owner', 'admin'],
+                ],
+                [
+                    'route' => 'academy.attendance.index',
+                    'pattern' => 'academy.attendance.*',
+                    'label' => 'Student Attendance',
+                    'zh' => '学生出席记录',
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+                [
+                    'route' => 'academy.teaching.index',
+                    'pattern' => 'academy.teaching.*',
+                    'label' => 'Coach Attendance',
+                    'zh' => '教练教学记录',
+                    'roles' => ['owner', 'admin', 'coach'],
+                ],
+                [
+                    'route' => 'academy.operations.payroll',
+                    'pattern' => 'academy.operations.payroll',
+                    'label' => 'Payroll',
+                    'zh' => '薪资管理',
+                    'roles' => ['owner', 'coach'],
+                ],
+                [
+                    'route' => 'academy.ownership.show',
+                    'pattern' => 'academy.ownership.*',
+                    'label' => 'Academy Ownership',
+                    'zh' => '道馆所有权',
+                    'roles' => ['owner'],
+                ],
+            ];
+        @endphp
 
-                <span data-en="Coaching & Classes"
-                      data-zh="教练与课程">
-                    Coaching &amp; Classes
-                </span>
-            </a>
+        @if($academyMenuEnabled)
+            @foreach($academyMenuItems as $academyItem)
+                @if(
+                    in_array(
+                        $academyMenuRole,
+                        $academyItem['roles'],
+                        true
+                    )
+                    && \Illuminate\Support\Facades\Route::has(
+                        $academyItem['route']
+                    )
+                    && (
+                        $academyItem['route'] !== 'academy.ownership.show'
+                        || app(\App\Services\AcademyOwnershipService::class)
+                            ->canManageOwnership(auth()->user())
+                    )
+                )
+                    <a href="{{ route($academyItem['route']) }}"
+                       class="sidebar-link {{ request()->routeIs($academyItem['pattern']) ? 'active' : '' }}"
+                       @if(request()->routeIs($academyItem['pattern']))
+                           aria-current="page"
+                       @endif>
+
+                        <x-management.icon name="users" />
+
+                        <span data-en="{{ $academyItem['label'] }}"
+                              data-zh="{{ $academyItem['zh'] }}">
+                            {{ $academyItem['label'] }}
+                        </span>
+                    </a>
+                @endif
+            @endforeach
         @endif
 
     </nav>
@@ -143,8 +219,10 @@
             <span class="branch-indicator"></span>
 
             <div>
-                <strong>One Martial Art</strong>
-                <small>Sungai Long</small>
+                <strong>{{ $brandingOrganization?->name ?? '1MA Digital' }}</strong>
+                @if($brandingOrganization)
+                    <small>{{ $brandingOrganization->timezone }}</small>
+                @endif
             </div>
 
         </div>

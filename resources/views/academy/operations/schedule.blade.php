@@ -76,6 +76,12 @@
 <section class="panel">
     <h2>Public holidays &amp; academy closures</h2>
 
+    <p class="muted">
+        Public holidays do not automatically close the academy.
+        You may schedule classes normally unless a closure has
+        been explicitly created for that date.
+    </p>
+
     <form method="POST"
           action="{{ route('academy.operations.close') }}">
         @csrf
@@ -100,8 +106,28 @@
 
             <p class="muted">
                 This cancels eligible future classes overlapping
-                the selected day.
+                the selected day, except for explicitly retained classes.
             </p>
+
+            <fieldset>
+                <legend>Keep selected classes open</legend>
+
+                <p class="muted">
+                    Select only classes overlapping the closure date.
+                    Leave all unchecked to close the entire day.
+                </p>
+
+                @foreach ($upcoming as $session)
+                    <label>
+                        <input type="checkbox"
+                               name="keep_session_ids[]"
+                               value="{{ $session->id }}">
+                        {{ $session->title }}
+                        —
+                        {{ \Carbon\CarbonImmutable::parse($session->starts_at_utc, 'UTC')->setTimezone($academy->timezone)->format('d M Y H:i') }}
+                    </label>
+                @endforeach
+            </fieldset>
 
             <label>
                 <input type="checkbox" required>
@@ -138,6 +164,70 @@
     @endforeach
 
     {{ $closures->links() }}
+</section>
+
+<section class="panel">
+    <h2>Create a holiday exception class</h2>
+
+    <p class="muted">
+        Create one additional class on an explicitly closed date.
+        The academy closure itself remains active.
+    </p>
+
+    <form method="POST"
+          action="{{ route('academy.operations.exception') }}">
+        @csrf
+
+        <input type="hidden"
+               name="organization_id"
+               value="{{ $academy->id }}">
+
+        <div class="form-actions">
+
+            <label>
+                Class name
+                <input name="title" maxlength="120" required>
+            </label>
+
+            <label>
+                Coach
+                <select name="coach_profile_id" required>
+                    @foreach ($coaches as $coach)
+                        <option value="{{ $coach->id }}">
+                            {{ $coach->name }}
+                        </option>
+                    @endforeach
+                </select>
+            </label>
+
+            <label>
+                Class start
+                <input type="datetime-local"
+                       name="starts_at"
+                       required>
+            </label>
+
+            <label>
+                Class end
+                <input type="datetime-local"
+                       name="ends_at"
+                       required>
+            </label>
+
+            <label>
+                Exception reason
+                <input name="exception_reason"
+                       maxlength="200"
+                       placeholder="Selected holiday training"
+                       required>
+            </label>
+
+            <button type="submit">
+                Create exception class
+            </button>
+
+        </div>
+    </form>
 </section>
 
 <section class="panel">

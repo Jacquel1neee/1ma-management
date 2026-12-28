@@ -157,7 +157,8 @@ class AcademyCoachingService
 
     public function schedule(
         Request $request,
-        array $data
+        array $data,
+        ?string $closureExceptionReason = null
     ): AcademyClassSession {
         [$actor, $organizationId] =
             $this->authorization->scheduler(
@@ -173,7 +174,8 @@ class AcademyCoachingService
             ) use (
                 $request,
                 $data,
-                $organizationId
+                $organizationId,
+                $closureExceptionReason
             ) {
                 $this->authorization->scheduler(
                     $request,
@@ -229,17 +231,33 @@ class AcademyCoachingService
                     422
                 );
 
-                abort_if(
-                    DB::table('academy_closures')
-                        ->where('organization_id', $organizationId)
-                        ->where('is_active', true)
-                        ->whereBetween('closure_date', [
-                            $start->format('Y-m-d'),
-                            $end->subSecond()->format('Y-m-d'),
-                        ])->exists(),
-                    409,
-                    'Class overlaps an academy closure.'
-                );
+                $hasClosure = DB::table('academy_closures')
+                    ->where('organization_id', $organizationId)
+                    ->where('is_active', true)
+                    ->whereBetween('closure_date', [
+                        $start->format('Y-m-d'),
+                        $end->subSecond()->format('Y-m-d'),
+                    ])->exists();
+
+                if ($closureExceptionReason !== null) {
+                    $closureExceptionReason = trim(
+                        $closureExceptionReason
+                    );
+
+                    abort_unless(
+                        $hasClosure
+                        && $start->greaterThan(now())
+                        && $closureExceptionReason !== ''
+                        && mb_strlen($closureExceptionReason) <= 200,
+                        422
+                    );
+                } else {
+                    abort_if(
+                        $hasClosure,
+                        409,
+                        'Class overlaps an academy closure.'
+                    );
+                }
 
                 $startUtc = $start->utc()
                     ->format('Y-m-d H:i:s');
@@ -300,6 +318,21 @@ class AcademyCoachingService
                     request: $request,
                     organizationId: $organizationId
                 );
+
+                if ($closureExceptionReason !== null) {
+                    $this->audit->record(
+                        module: 'schedule_operations',
+                        action: 'closure_exception_created',
+                        actor: $fresh,
+                        subject: $session,
+                        newValues: [
+                            'session_id' => $session->id,
+                            'reason' => $closureExceptionReason,
+                        ],
+                        request: $request,
+                        organizationId: $organizationId
+                    );
+                }
 
                 return $session;
             }

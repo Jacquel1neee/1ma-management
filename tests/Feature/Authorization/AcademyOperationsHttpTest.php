@@ -680,6 +680,214 @@ class AcademyOperationsHttpTest extends TestCase
         )->assertNotFound();
     }
 
+    public function test_admin_can_keep_selected_class_on_closure_date(): void
+    {
+        $this->loginAs();
+
+        $first = $this->createProfile($this->makeCoach());
+        $second = $this->createProfile($this->makeCoach());
+
+        $retained = $this->createSession($first);
+        $cancelled = $this->createSession($second);
+
+        $this->loginAs('admin');
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Partial public holiday closure',
+                'keep_session_ids' => [$retained->id],
+            ]
+        )->assertRedirect();
+
+        $this->assertSame(
+            'scheduled',
+            $retained->fresh()->status
+        );
+
+        $this->assertSame(
+            'cancelled',
+            $cancelled->fresh()->status
+        );
+
+        $this->assertDatabaseHas('academy_closures', [
+            'organization_id' => $this->academy->id,
+            'closure_date' => '2027-01-10',
+            'is_active' => true,
+        ]);
+    }
+
+    public function test_admin_can_add_class_during_active_closure(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+
+        $this->loginAs('admin');
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Public Holiday',
+            ]
+        )->assertRedirect();
+
+        $data = $this->scheduleData($profile);
+
+        $this->postJson(
+            route('academy.coaching.sessions.create'),
+            $data
+        )->assertStatus(409);
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            array_merge($data, [
+                'exception_reason' => 'Special holiday training',
+            ])
+        )->assertRedirect();
+
+        $this->assertDatabaseHas('academy_class_sessions', [
+            'organization_id' => $this->academy->id,
+            'coach_profile_id' => $profile->id,
+            'status' => 'scheduled',
+        ]);
+
+        $this->assertDatabaseHas('academy_closures', [
+            'organization_id' => $this->academy->id,
+            'closure_date' => '2027-01-10',
+            'is_active' => true,
+        ]);
+    }
+
+    public function test_exception_requires_reason(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            $this->scheduleData($profile)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_class_sessions', 0);
+    }
+
+    public function test_exception_cannot_be_used_on_normal_open_date(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            array_merge($this->scheduleData($profile), [
+                'exception_reason' => 'Not a closure date',
+            ])
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_class_sessions', 0);
+    }
+
+    public function test_coach_cannot_create_holiday_exception(): void
+    {
+        $this->loginAs();
+
+        $coach = $this->makeCoach();
+        $profile = $this->createProfile($coach);
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Public Holiday',
+            ]
+        )->assertRedirect();
+
+        $this->asCoach($coach);
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            array_merge($this->scheduleData($profile), [
+                'exception_reason' => 'Unauthorized exception',
+            ])
+        )->assertForbidden();
+    }
+
+    public function test_invalid_retained_class_rolls_back_closure(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+        $session = $this->createSession($profile);
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Public Holiday',
+                'keep_session_ids' => [999999999],
+            ]
+        )->assertUnprocessable();
+
+        $this->assertSame(
+            'scheduled',
+            $session->fresh()->status
+        );
+
+        $this->assertDatabaseCount('academy_closures', 0);
+    }
+
+    public function test_holiday_exception_cannot_use_external_context(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+        $external = $this->externalAcademy();
+
+        $this->loginAs('admin');
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            array_merge($this->scheduleData($profile), [
+                'organization_id' => $external->id,
+                'exception_reason' => 'Forged organization',
+            ])
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_class_sessions', 0);
+    }
+
+    public function test_holiday_exception_remains_feature_locked(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+
+        config(['organization.authorization_enabled' => false]);
+
+        $this->postJson(
+            route('academy.operations.exception'),
+            array_merge($this->scheduleData($profile), [
+                'exception_reason' => 'Disabled feature',
+            ])
+        )->assertNotFound();
+    }
+
     public function test_operations_remain_feature_locked(): void
     {
         $this->loginAs();
