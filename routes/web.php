@@ -252,3 +252,9 @@ require __DIR__.'/academy-operations.php';
 require __DIR__.'/bank-accounts.php';
 
 require __DIR__.'/academy-memberships.php';
+
+require __DIR__.'/academy-payment-proofs.php';
+
+require __DIR__.'/academy-payments.php';
+
+require __DIR__.'/academy-payer.php';

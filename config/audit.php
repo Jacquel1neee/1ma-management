@@ -10,12 +10,14 @@ return [
 
         'payment_receipts' => [
             'actions' => [
+                'proof_downloaded',
                 'receipt_confirmed',
                 'payer_authorized',
                 'payer_revoked',
                 'issue_reported',
             ],
             'fields' => [
+                'access_type',
                 'authorization_id',
                 'payer_user_id',
                 'recipient_user_id',

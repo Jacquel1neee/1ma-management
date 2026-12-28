@@ -35,6 +35,7 @@ class ManagementNavigationService
                 ['academy.teaching.*'],
                 ['owner', 'admin', 'coach'],
             ],
+            'Payments' => ['academy.payments.index', ['academy.payments.*'], ['owner']],
             'Membership' => [
                 'academy.memberships.index',
                 ['academy.memberships.*'],
