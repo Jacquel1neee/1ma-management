@@ -117,6 +117,23 @@
 
         @endforeach
 
+        @if(config('organization.authorization_enabled')
+            && auth()->check()
+            && !auth()->user()->isDeveloper()
+            && in_array(request()->attributes->get('active_role'), ['owner', 'admin', 'coach'], true))
+
+            <a href="{{ route('academy.coaching.index') }}"
+               class="sidebar-link {{ request()->routeIs('academy.coaching.*') ? 'active' : '' }}">
+
+                <x-management.icon name="users" />
+
+                <span data-en="Coaching & Classes"
+                      data-zh="教练与课程">
+                    Coaching &amp; Classes
+                </span>
+            </a>
+        @endif
+
     </nav>
 
     <div class="sidebar-bottom">

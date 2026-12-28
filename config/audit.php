@@ -7,6 +7,23 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'coaching' => [
+            'actions' => [
+                'profile_saved',
+                'session_scheduled',
+                'session_cancelled',
+            ],
+            'fields' => [
+                'coach_user_id',
+                'session_id',
+                'grade',
+                'is_active',
+                'rate_changed',
+                'cancellation_reason',
+                'status',
+            ],
+        ],
+
         'developer_business' => [
             'actions' => ['accessed'],
             'fields' => [
