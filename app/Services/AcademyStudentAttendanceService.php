@@ -545,4 +545,89 @@ class AcademyStudentAttendanceService
                 && $now->greaterThan($deadline),
         ];
     }
+
+    public function history(
+        Request $request,
+        int $studentId
+    ): array {
+        [$actor, $organizationId, $role] =
+            $this->authorization->context($request);
+
+        $academy = Organization::query()
+            ->whereKey($organizationId)
+            ->firstOrFail();
+
+        $student = Student::withTrashed()
+            ->forOrganization($organizationId)
+            ->whereKey($studentId)
+            ->firstOrFail([
+                'id',
+                'name',
+                'student_code',
+            ]);
+
+        $query = DB::table(
+            'academy_student_attendance as attendance'
+        )->join(
+            'academy_class_sessions as sessions',
+            function ($join) {
+                $join->on(
+                    'sessions.id',
+                    '=',
+                    'attendance.class_session_id'
+                )->on(
+                    'sessions.organization_id',
+                    '=',
+                    'attendance.organization_id'
+                );
+            }
+        )->join(
+            'academy_coach_profiles as profiles',
+            function ($join) {
+                $join->on(
+                    'profiles.id',
+                    '=',
+                    'sessions.coach_profile_id'
+                )->on(
+                    'profiles.organization_id',
+                    '=',
+                    'sessions.organization_id'
+                );
+            }
+        )->where(
+            'attendance.organization_id',
+            $organizationId
+        )->where(
+            'attendance.student_id',
+            $studentId
+        );
+
+        if ($role === 'coach') {
+            $query->where('profiles.user_id', $actor->id);
+
+            abort_unless(
+                (clone $query)->exists(),
+                404
+            );
+        }
+
+        $counts = (clone $query)
+            ->select('attendance.status')
+            ->selectRaw('COUNT(*) as total')
+            ->groupBy('attendance.status')
+            ->pluck('total', 'attendance.status');
+
+        return [
+            'academy' => $academy,
+            'student' => $student,
+            'counts' => $counts,
+            'records' => $query->select([
+                'sessions.title',
+                'sessions.starts_at_utc',
+                'attendance.status',
+                'attendance.correction_reason',
+            ])->latest('sessions.starts_at_utc')
+                ->paginate(30),
+        ];
+    }
 }

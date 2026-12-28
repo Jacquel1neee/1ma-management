@@ -110,6 +110,23 @@
 
     <h1>Coach &amp; Class Management</h1>
 
+    @if (in_array($role, ['owner', 'admin'], true))
+        <p>
+            <a href="{{ route('academy.operations.schedule') }}">
+                Weekly Classes, Holidays &amp; Rescheduling
+            </a>
+        </p>
+    @endif
+
+    @if (in_array($role, ['owner', 'coach'], true))
+        <p>
+            <a href="{{ route('academy.operations.payroll') }}">
+                Payroll &amp; Payment History
+            </a>
+        </p>
+    @endif
+
+
     <p>
         <a href="{{ route('academy.attendance.index') }}">
             Student Attendance

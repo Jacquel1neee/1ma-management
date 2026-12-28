@@ -7,6 +7,32 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'schedule_operations' => [
+            'actions' => [
+                'series_created',
+                'closure_created',
+                'closure_reopened',
+                'class_rescheduled',
+            ],
+            'fields' => [
+                'closure_date',
+                'reason',
+                'class_count',
+                'session_id',
+                'replacement_session_id',
+            ],
+        ],
+
+        'payroll_settlement' => [
+            'actions' => ['recorded'],
+            'fields' => [
+                'settlement_id',
+                'coach_profile_id',
+                'period_month',
+                'class_count',
+            ],
+        ],
+
         'student_attendance' => [
             'actions' => [
                 'recorded',

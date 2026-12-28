@@ -1,0 +1,216 @@
+@extends('academy.attendance.layout')
+
+@section('content')
+
+<a href="{{ route('academy.coaching.index') }}">
+    ← Coach &amp; Class Management
+</a>
+
+<h1>Schedule Operations</h1>
+
+<p>{{ $academy->name }} · {{ $academy->timezone }}</p>
+
+<section class="panel">
+    <h2>Weekly recurring classes</h2>
+
+    <form method="POST"
+          action="{{ route('academy.operations.repeat') }}">
+        @csrf
+
+        <input type="hidden"
+               name="organization_id"
+               value="{{ $academy->id }}">
+
+        <div class="form-actions">
+            <label>
+                Class name
+                <input name="title" maxlength="120" required>
+            </label>
+
+            <label>
+                Coach
+                <select name="coach_profile_id" required>
+                    @foreach ($coaches as $coach)
+                        <option value="{{ $coach->id }}">
+                            {{ $coach->name }}
+                        </option>
+                    @endforeach
+                </select>
+            </label>
+
+            <label>
+                First class start
+                <input type="datetime-local"
+                       name="starts_at"
+                       required>
+            </label>
+
+            <label>
+                First class end
+                <input type="datetime-local"
+                       name="ends_at"
+                       required>
+            </label>
+
+            <label>
+                Number of weekly classes
+                <input type="number"
+                       name="weeks"
+                       min="1"
+                       max="12"
+                       value="4"
+                       required>
+            </label>
+
+            <button type="submit">Generate weekly classes</button>
+        </div>
+    </form>
+
+    <p class="muted">
+        Creates individual sessions at the same local time
+        each week. Conflicting sessions or closures reject
+        the entire batch.
+    </p>
+</section>
+
+<section class="panel">
+    <h2>Public holidays &amp; academy closures</h2>
+
+    <form method="POST"
+          action="{{ route('academy.operations.close') }}">
+        @csrf
+
+        <input type="hidden"
+               name="organization_id"
+               value="{{ $academy->id }}">
+
+        <div class="form-actions">
+            <label>
+                Closure date
+                <input type="date" name="date" required>
+            </label>
+
+            <label>
+                Reason
+                <input name="reason"
+                       maxlength="200"
+                       placeholder="Public Holiday"
+                       required>
+            </label>
+
+            <p class="muted">
+                This cancels eligible future classes overlapping
+                the selected day.
+            </p>
+
+            <label>
+                <input type="checkbox" required>
+                Confirm date closure and eligible class cancellation
+            </label>
+
+            <button type="submit">Close date</button>
+        </div>
+    </form>
+
+    @foreach ($closures as $closure)
+        <div class="panel">
+            <strong>{{ $closure->closure_date }}</strong>
+
+            <p>{{ $closure->reason }}</p>
+
+            <span class="badge">
+                {{ $closure->is_active ? 'Closed' : 'Reopened' }}
+            </span>
+
+            @if ($closure->is_active)
+                <form method="POST"
+                      action="{{ route('academy.operations.reopen', $closure->id) }}">
+                    @csrf
+
+                    <input type="hidden"
+                           name="organization_id"
+                           value="{{ $academy->id }}">
+
+                    <button type="submit">Reopen date</button>
+                </form>
+            @endif
+        </div>
+    @endforeach
+
+    {{ $closures->links() }}
+</section>
+
+<section class="panel">
+    <h2>Reschedule class</h2>
+
+    <form method="POST"
+          action="{{ route('academy.operations.reschedule') }}">
+        @csrf
+
+        <input type="hidden"
+               name="organization_id"
+               value="{{ $academy->id }}">
+
+        <div class="form-actions">
+            <label>
+                Original class
+                <select name="session_id" required>
+                    @foreach ($upcoming as $session)
+                        <option value="{{ $session->id }}">
+                            {{ $session->title }}
+                            —
+                            {{ \Carbon\CarbonImmutable::parse($session->starts_at_utc, 'UTC')->setTimezone($academy->timezone)->format('d M H:i') }}
+                        </option>
+                    @endforeach
+                </select>
+            </label>
+
+            <label>
+                Replacement class name
+                <input name="title" maxlength="120" required>
+            </label>
+
+            <label>
+                Coach
+                <select name="coach_profile_id" required>
+                    @foreach ($coaches as $coach)
+                        <option value="{{ $coach->id }}">
+                            {{ $coach->name }}
+                        </option>
+                    @endforeach
+                </select>
+            </label>
+
+            <label>
+                New start
+                <input type="datetime-local"
+                       name="starts_at"
+                       required>
+            </label>
+
+            <label>
+                New end
+                <input type="datetime-local"
+                       name="ends_at"
+                       required>
+            </label>
+
+            <label>
+                Reason
+                <input name="reason"
+                       maxlength="200"
+                       required>
+            </label>
+
+            <button type="submit">Create replacement class</button>
+        </div>
+    </form>
+
+    <p class="muted">
+        The original class is cancelled and linked with its
+        replacement. The new class uses its assigned coach's
+        current rate.
+    </p>
+</section>
+
+@endsection

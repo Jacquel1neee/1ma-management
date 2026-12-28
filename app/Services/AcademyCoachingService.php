@@ -158,14 +158,14 @@ class AcademyCoachingService
     public function schedule(
         Request $request,
         array $data
-    ): void {
+    ): AcademyClassSession {
         [$actor, $organizationId] =
             $this->authorization->scheduler(
                 $request,
                 (int) $data['organization_id']
             );
 
-        $this->transaction->run(
+        return $this->transaction->run(
             $actor,
             function (
                 Organization $organization,
@@ -229,6 +229,18 @@ class AcademyCoachingService
                     422
                 );
 
+                abort_if(
+                    DB::table('academy_closures')
+                        ->where('organization_id', $organizationId)
+                        ->where('is_active', true)
+                        ->whereBetween('closure_date', [
+                            $start->format('Y-m-d'),
+                            $end->subSecond()->format('Y-m-d'),
+                        ])->exists(),
+                    409,
+                    'Class overlaps an academy closure.'
+                );
+
                 $startUtc = $start->utc()
                     ->format('Y-m-d H:i:s');
 
@@ -288,6 +300,8 @@ class AcademyCoachingService
                     request: $request,
                     organizationId: $organizationId
                 );
+
+                return $session;
             }
         );
     }

@@ -1,0 +1,695 @@
+<?php
+
+namespace Tests\Feature\Authorization;
+
+use App\Models\AcademyClassSession;
+use App\Models\AcademyCoachProfile;
+use App\Models\Organization;
+use App\Models\OrganizationMembership;
+use App\Models\OrganizationUserRole;
+use App\Models\Student;
+use App\Models\User;
+use App\Services\OrganizationContext;
+use Carbon\Carbon;
+use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
+
+class AcademyOperationsHttpTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private Organization $academy;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed(RolePermissionSeeder::class);
+
+        config([
+            'organization.authorization_enabled' => true,
+            'organization.switching_enabled' => false,
+            'organization.staff_routes_enabled' => false,
+            'platform.monitoring_enabled' => false,
+        ]);
+
+        $this->academy = Organization::query()
+            ->where('slug', '1ma-sungai-long')
+            ->firstOrFail();
+
+        $this->withoutVite();
+    }
+
+    private function assign(
+        User $user,
+        Organization $academy,
+        string $role
+    ): void {
+        $membership = OrganizationMembership::query()
+            ->where('organization_id', $academy->id)
+            ->where('user_id', $user->id)
+            ->first();
+
+        if (! $membership) {
+            $membership = new OrganizationMembership;
+
+            $membership->forceFill([
+                'organization_id' => $academy->id,
+                'user_id' => $user->id,
+                'is_active' => true,
+            ])->saveOrFail();
+        }
+
+        $assignment = new OrganizationUserRole;
+
+        $assignment->forceFill([
+            'membership_id' => $membership->id,
+            'role_id' => Role::findByName($role, 'web')->id,
+        ])->saveOrFail();
+    }
+
+    private function loginAs(
+        string $role = 'owner'
+    ): User {
+        $user = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => false,
+        ]);
+
+        $this->assign($user, $this->academy, $role);
+
+        $this->actingAs($user)->withSession([
+            OrganizationContext::SESSION_KEY => [
+                'user_id' => $user->id,
+                'organization_id' => $this->academy->id,
+            ],
+            config('active-role.session_key') => [
+                'user_id' => $user->id,
+                'role' => $role,
+            ],
+        ]);
+
+        return $user;
+    }
+
+    private function externalAcademy(): Organization
+    {
+        $academy = new Organization;
+
+        $academy->forceFill([
+            'name' => 'External Academy',
+            'slug' => 'external-'.Str::lower(Str::random(8)),
+            'student_code_prefix' => Str::upper(Str::random(8)),
+            'timezone' => 'Asia/Kuala_Lumpur',
+            'currency' => 'MYR',
+            'locale' => 'en',
+            'is_active' => true,
+        ])->saveOrFail();
+
+        return $academy;
+    }
+
+    private function makeCoach(
+        ?Organization $academy = null
+    ): User {
+        $coach = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => false,
+        ]);
+
+        $this->assign(
+            $coach,
+            $academy ?? $this->academy,
+            'coach'
+        );
+
+        return $coach;
+    }
+
+    private function asCoach(User $coach): void
+    {
+        $this->flushSession();
+
+        $this->actingAs($coach)->withSession([
+            OrganizationContext::SESSION_KEY => [
+                'user_id' => $coach->id,
+                'organization_id' => $this->academy->id,
+            ],
+            config('active-role.session_key') => [
+                'user_id' => $coach->id,
+                'role' => 'coach',
+            ],
+        ]);
+    }
+
+    private function coachData(
+        User $coach,
+        string $rate = '50.00'
+    ): array {
+        return [
+            'organization_id' => $this->academy->id,
+            'user_id' => $coach->id,
+            'grade' => 'Black Belt',
+            'rate' => $rate,
+            'is_active' => 1,
+        ];
+    }
+
+    private function createProfile(
+        User $coach,
+        string $rate = '50.00'
+    ): AcademyCoachProfile {
+        $this->post(
+            route('academy.coaching.coaches.save'),
+            $this->coachData($coach, $rate)
+        )->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        return AcademyCoachProfile::query()
+            ->where('organization_id', $this->academy->id)
+            ->where('user_id', $coach->id)
+            ->firstOrFail();
+    }
+
+    private function scheduleData(
+        AcademyCoachProfile $profile,
+        string $title = 'Taekwondo Class'
+    ): array {
+        return [
+            'organization_id' => $this->academy->id,
+            'coach_profile_id' => $profile->id,
+            'title' => $title,
+            'starts_at' => '2027-01-10T10:00',
+            'ends_at' => '2027-01-10T11:00',
+        ];
+    }
+
+    private function createSession(
+        AcademyCoachProfile $profile,
+        string $title = 'Taekwondo Class'
+    ): AcademyClassSession {
+        $this->post(
+            route('academy.coaching.sessions.create'),
+            $this->scheduleData($profile, $title)
+        )->assertRedirect()
+            ->assertSessionHasNoErrors();
+
+        return AcademyClassSession::query()
+            ->where('organization_id', $this->academy->id)
+            ->where('coach_profile_id', $profile->id)
+            ->latest('id')
+            ->firstOrFail();
+    }
+
+    private function setupTeaching(): array
+    {
+        $owner = $this->loginAs();
+
+        $coach = $this->makeCoach();
+
+        $profile = $this->createProfile(
+            $coach,
+            '50.00'
+        );
+
+        $session = $this->createSession($profile);
+
+        return [$owner, $coach, $session];
+    }
+
+    private function atTime(string $time): void
+    {
+        $this->travelTo(
+            Carbon::parse($time, 'UTC')
+        );
+    }
+
+    private function submitTeaching(
+        AcademyClassSession $session,
+        ?string $reason = null
+    ) {
+        return $this->postJson(
+            route('academy.teaching.submit', $session->id),
+            [
+                'organization_id' => $this->academy->id,
+                'reason' => $reason,
+            ]
+        );
+    }
+
+    private function reviewTeaching(
+        AcademyClassSession $session,
+        string $decision = 'approved',
+        ?string $reason = null
+    ) {
+        return $this->postJson(
+            route('academy.teaching.review', $session->id),
+            [
+                'organization_id' => $this->academy->id,
+                'decision' => $decision,
+                'reason' => $reason,
+            ]
+        );
+    }
+
+    public function test_admin_can_generate_weekly_classes(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile(
+            $this->makeCoach()
+        );
+
+        $this->loginAs('admin');
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.repeat'),
+            array_merge(
+                $this->scheduleData($profile),
+                ['weeks' => 4]
+            )
+        )->assertRedirect();
+
+        $this->assertDatabaseCount(
+            'academy_class_sessions',
+            4
+        );
+
+        $this->assertDatabaseHas(
+            'academy_class_sessions',
+            [
+                'organization_id' => $this->academy->id,
+                'starts_at_utc' => '2027-01-31 02:00:00',
+            ]
+        );
+    }
+
+    public function test_recurring_batch_rolls_back_on_conflict(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile(
+            $this->makeCoach()
+        );
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $existing = $this->scheduleData($profile);
+        $existing['starts_at'] = '2027-01-17T10:00';
+        $existing['ends_at'] = '2027-01-17T11:00';
+
+        $this->postJson(
+            route('academy.coaching.sessions.create'),
+            $existing
+        )->assertRedirect();
+
+        $this->postJson(
+            route('academy.operations.repeat'),
+            array_merge(
+                $this->scheduleData($profile),
+                ['weeks' => 4]
+            )
+        )->assertStatus(409);
+
+        $this->assertDatabaseCount(
+            'academy_class_sessions',
+            1
+        );
+    }
+
+    public function test_admin_holiday_cancels_all_future_classes(): void
+    {
+        $this->loginAs();
+
+        $first = $this->createProfile($this->makeCoach());
+        $second = $this->createProfile($this->makeCoach());
+
+        $this->createSession($first);
+        $this->createSession($second);
+
+        $this->loginAs('admin');
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Public Holiday',
+            ]
+        )->assertRedirect();
+
+        $this->assertSame(
+            2,
+            AcademyClassSession::query()
+                ->where('status', 'cancelled')
+                ->count()
+        );
+
+        $this->assertDatabaseHas(
+            'academy_closures',
+            [
+                'organization_id' => $this->academy->id,
+                'closure_date' => '2027-01-10',
+                'is_active' => true,
+            ]
+        );
+    }
+
+    public function test_holiday_blocks_scheduling_until_reopened(): void
+    {
+        $this->loginAs();
+
+        $profile = $this->createProfile($this->makeCoach());
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Public Holiday',
+            ]
+        )->assertRedirect();
+
+        $this->postJson(
+            route('academy.coaching.sessions.create'),
+            $this->scheduleData($profile)
+        )->assertStatus(409);
+
+        $closure = DB::table(
+            'academy_closures'
+        )->first();
+
+        $this->postJson(
+            route('academy.operations.reopen', $closure->id),
+            ['organization_id' => $this->academy->id]
+        )->assertRedirect();
+
+        $this->createSession($profile);
+    }
+
+    public function test_holiday_cannot_cancel_started_classes(): void
+    {
+        $this->setupTeaching();
+
+        $this->atTime('2027-01-10 02:30:00');
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Late closure request',
+            ]
+        )->assertStatus(409);
+
+        $this->assertDatabaseCount(
+            'academy_closures',
+            0
+        );
+    }
+
+    public function test_admin_reschedule_preserves_original_class(): void
+    {
+        [, , $original] = $this->setupTeaching();
+
+        $this->loginAs('admin');
+        $this->atTime('2027-01-09 02:00:00');
+
+        $profile = AcademyCoachProfile::query()
+            ->findOrFail($original->coach_profile_id);
+
+        $data = $this->scheduleData($profile);
+
+        $data['session_id'] = $original->id;
+        $data['starts_at'] = '2027-01-11T10:00';
+        $data['ends_at'] = '2027-01-11T11:00';
+        $data['reason'] = 'Replacement class';
+
+        $this->postJson(
+            route('academy.operations.reschedule'),
+            $data
+        )->assertRedirect();
+
+        $this->assertSame(
+            'cancelled',
+            $original->fresh()->status
+        );
+
+        $this->assertDatabaseCount(
+            'academy_class_reschedules',
+            1
+        );
+
+        $this->assertDatabaseCount(
+            'academy_class_sessions',
+            2
+        );
+    }
+
+    public function test_failed_rescheduling_preserves_original_schedule(): void
+    {
+        [, , $original] = $this->setupTeaching();
+
+        $this->atTime('2027-01-09 02:00:00');
+
+        $profile = AcademyCoachProfile::query()
+            ->findOrFail($original->coach_profile_id);
+
+        $other = $this->scheduleData($profile);
+        $other['starts_at'] = '2027-01-11T10:00';
+        $other['ends_at'] = '2027-01-11T11:00';
+
+        $this->postJson(
+            route('academy.coaching.sessions.create'),
+            $other
+        )->assertRedirect();
+
+        $this->postJson(
+            route('academy.operations.reschedule'),
+            array_merge($other, [
+                'session_id' => $original->id,
+                'reason' => 'Conflicting class',
+            ])
+        )->assertStatus(409);
+
+        $this->assertSame(
+            'scheduled',
+            $original->fresh()->status
+        );
+    }
+
+    public function test_coach_cannot_manage_closures(): void
+    {
+        [, $coach] = $this->setupTeaching();
+
+        $this->asCoach($coach);
+
+        $this->postJson(
+            route('academy.operations.close'),
+            [
+                'organization_id' => $this->academy->id,
+                'date' => '2027-01-10',
+                'reason' => 'Unauthorized',
+            ]
+        )->assertForbidden();
+    }
+
+    private function paymentData(
+        AcademyClassSession $session
+    ): array {
+        return [
+            'organization_id' => $this->academy->id,
+            'coach_profile_id' => $session->coach_profile_id,
+            'month' => '2027-01',
+            'currency' => $session->currency,
+            'paid_on' => '2027-01-10',
+            'payment_reference' => 'TEST-TRANSFER-1',
+        ];
+    }
+
+    private function approveTeaching(): array
+    {
+        [, $coach, $session] = $this->setupTeaching();
+
+        $this->asCoach($coach);
+
+        $this->atTime('2027-01-10 02:30:00');
+
+        $this->submitTeaching($session)
+            ->assertRedirect();
+
+        $this->loginAs();
+
+        $this->atTime('2027-01-10 03:30:00');
+
+        $this->reviewTeaching($session)
+            ->assertRedirect();
+
+        return [$coach, $session];
+    }
+
+    public function test_owner_can_record_approved_payroll_payment(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $this->assertDatabaseHas(
+            'academy_payroll_settlements',
+            [
+                'coach_profile_id' => $session->coach_profile_id,
+                'total_minor' => 5000,
+                'period_month' => '2027-01',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payroll_settlement_items',
+            [
+                'class_session_id' => $session->id,
+                'amount_minor' => 5000,
+            ]
+        );
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'unpaid',
+                fn ($items) => $items->isEmpty()
+            );
+    }
+
+    public function test_duplicate_salary_settlement_is_rejected(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $data = $this->paymentData($session);
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $data
+        )->assertRedirect();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $data
+        )->assertStatus(409);
+
+        $this->assertDatabaseCount(
+            'academy_payroll_settlement_items',
+            1
+        );
+    }
+
+    public function test_unapproved_teaching_cannot_be_paid(): void
+    {
+        [, , $session] = $this->setupTeaching();
+
+        $this->atTime('2027-01-10 03:30:00');
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertStatus(409);
+    }
+
+    public function test_admin_cannot_read_or_settle_payroll(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $this->loginAs('admin');
+
+        $this->getJson(
+            route('academy.operations.payroll')
+        )->assertForbidden();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertForbidden();
+    }
+
+    public function test_coach_payment_history_is_private(): void
+    {
+        [$coach, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $this->asCoach($coach);
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'history',
+                fn ($history) => $history->total() === 1
+            );
+
+        $this->asCoach($this->makeCoach());
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'history',
+                fn ($history) => $history->total() === 0
+            );
+    }
+
+    public function test_student_history_is_tenant_scoped(): void
+    {
+        $this->loginAs();
+
+        $external = $this->externalAcademy();
+
+        $student = new Student;
+
+        $student->forceFill([
+            'organization_id' => $external->id,
+            'student_code' => 'EXT-HISTORY-001',
+            'name' => 'External Student',
+            'belt_rank' => 'white',
+            'status' => 'active',
+            'joined_at' => '2026-12-01',
+        ])->saveOrFail();
+
+        $this->get(
+            route('academy.operations.history', $student->id)
+        )->assertNotFound();
+    }
+
+    public function test_operations_remain_feature_locked(): void
+    {
+        $this->loginAs();
+
+        config([
+            'organization.authorization_enabled' => false,
+        ]);
+
+        $this->get(
+            route('academy.operations.schedule')
+        )->assertNotFound();
+    }
+}

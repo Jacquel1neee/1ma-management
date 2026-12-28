@@ -73,7 +73,15 @@
             @endif
 
             <span class="student-info">
-                <strong>{{ $student->name }}</strong>
+                <strong>
+                    @if ($role !== 'coach' || $existing)
+                        <a href="{{ route('academy.operations.history', $student->id) }}">
+                            {{ $student->name }}
+                        </a>
+                    @else
+                        {{ $student->name }}
+                    @endif
+                </strong>
 
                 <span class="muted">
                     {{ $student->student_code }}
