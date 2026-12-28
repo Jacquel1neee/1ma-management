@@ -10,6 +10,7 @@ use App\Models\OrganizationUserRole;
 use App\Models\ReceivingBankAccount;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\AcademyMembershipLifecycleService;
 use App\Services\OrganizationContext;
 use Carbon\Carbon;
 use Database\Seeders\RolePermissionSeeder;
@@ -1011,5 +1012,434 @@ class AcademyOperationsHttpTest extends TestCase
         $this->loginAs('coach');
         $this->post(route('bank.accounts.change', 'personal'), ['organization_id' => $this->academy->id, 'operation' => 'disable', 'account_id' => $account->id, 'password' => 'password'])->assertNotFound();
         $this->assertTrue($account->fresh()->is_active);
+    }
+
+    private function membershipPlanPayload(array $overrides = []): array
+    {
+        return array_merge([
+            'organization_id' => $this->academy->id,
+            'operation' => 'create_plan',
+            'name' => 'HTTP Membership Plan',
+            'billing_mode' => 'calendar',
+            'monthly_fee' => '130.00',
+            'registration_fee' => '50.00',
+        ], $overrides);
+    }
+
+    private function membershipFinanceStudent(
+        ?Organization $academy = null
+    ): int {
+        $academy ??= $this->academy;
+
+        $student = new Student;
+
+        $student->forceFill([
+            'organization_id' => $academy->id,
+            'student_code' => 'FIN-'.Str::upper(Str::random(12)),
+            'name' => 'Membership HTTP Student',
+            'belt_rank' => 'white',
+            'status' => 'active',
+            'joined_at' => '2026-12-28',
+        ])->saveOrFail();
+
+        return (int) $student->id;
+    }
+
+    public function test_owner_can_open_membership_workspace(): void
+    {
+        $this->loginAs('owner');
+
+        $response = $this->get(
+            route('academy.memberships.index')
+        );
+
+        $response->assertOk()
+            ->assertSee('Membership Plans')
+            ->assertSee('Enroll Student')
+            ->assertSee('Student Memberships')
+            ->assertSee('Invoices')
+            ->assertSee('No memberships yet.');
+
+        $this->assertStringContainsString(
+            'no-store',
+            (string) $response->headers->get('Cache-Control')
+        );
+    }
+
+    public function test_owner_can_create_membership_plan_with_audit(): void
+    {
+        $actor = $this->loginAs('owner');
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload()
+        )->assertRedirect(
+            route('academy.memberships.index')
+        )->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas(
+            'academy_membership_plans',
+            [
+                'organization_id' => $this->academy->id,
+                'name' => 'HTTP Membership Plan',
+                'monthly_fee_minor' => 13000,
+                'registration_fee_minor' => 5000,
+                'created_by' => $actor->id,
+            ]
+        );
+
+        $this->assertDatabaseHas('audit_logs', [
+            'organization_id' => $this->academy->id,
+            'actor_id' => $actor->id,
+            'module' => 'membership_finance',
+            'action' => 'plan_created',
+        ]);
+    }
+
+    public function test_admin_cannot_access_membership_finance(): void
+    {
+        $this->loginAs('admin');
+
+        $this->get(
+            route('academy.memberships.index')
+        )->assertForbidden();
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload()
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_membership_plans',
+            0
+        );
+    }
+
+    public function test_coach_cannot_access_membership_finance(): void
+    {
+        $this->loginAs('coach');
+
+        $this->get(
+            route('academy.memberships.index')
+        )->assertForbidden();
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload()
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_membership_plans',
+            0
+        );
+    }
+
+    public function test_membership_finance_rejects_external_context(): void
+    {
+        $this->loginAs('owner');
+
+        $external = $this->externalAcademy();
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload([
+                'organization_id' => $external->id,
+            ])
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_membership_plans',
+            0
+        );
+    }
+
+    public function test_membership_page_does_not_expose_external_plans(): void
+    {
+        $actor = $this->loginAs('owner');
+
+        $external = $this->externalAcademy();
+
+        app(AcademyMembershipLifecycleService::class)
+            ->createPlan(
+                $external->id,
+                $actor->id,
+                'PRIVATE-EXTERNAL-FINANCE-PLAN',
+                'calendar',
+                '900.00',
+                '500.00'
+            );
+
+        $this->get(
+            route('academy.memberships.index')
+        )->assertOk()
+            ->assertDontSee('PRIVATE-EXTERNAL-FINANCE-PLAN');
+    }
+
+    public function test_owner_cannot_disable_external_membership_plan(): void
+    {
+        $actor = $this->loginAs('owner');
+
+        $external = $this->externalAcademy();
+
+        $planId = app(
+            AcademyMembershipLifecycleService::class
+        )->createPlan(
+            $external->id,
+            $actor->id,
+            'External Plan',
+            'rolling',
+            '130.00',
+            '50.00'
+        );
+
+        $this->post(
+            route('academy.memberships.change'),
+            [
+                'organization_id' => $this->academy->id,
+                'operation' => 'disable_plan',
+                'plan_id' => $planId,
+            ]
+        )->assertNotFound();
+
+        $this->assertDatabaseHas(
+            'academy_membership_plans',
+            [
+                'id' => $planId,
+                'organization_id' => $external->id,
+                'is_active' => true,
+            ]
+        );
+    }
+
+    public function test_invalid_membership_amount_creates_no_plan_or_audit(): void
+    {
+        $this->loginAs('owner');
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload([
+                'monthly_fee' => '-130.00',
+            ])
+        )->assertSessionHasErrors('monthly_fee');
+
+        $this->assertDatabaseCount(
+            'academy_membership_plans',
+            0
+        );
+
+        $this->assertDatabaseMissing('audit_logs', [
+            'module' => 'membership_finance',
+            'action' => 'plan_created',
+        ]);
+    }
+
+    public function test_owner_can_enroll_pause_and_resume_with_audit(): void
+    {
+        $actor = $this->loginAs('owner');
+
+        $this->travelTo(
+            Carbon::parse(
+                '2026-12-28 12:00:00',
+                'Asia/Kuala_Lumpur'
+            )
+        );
+
+        try {
+            $studentId = $this->membershipFinanceStudent();
+
+            $this->post(
+                route('academy.memberships.change'),
+                $this->membershipPlanPayload()
+            )->assertSessionHasNoErrors();
+
+            $planId = DB::table('academy_membership_plans')
+                ->where('organization_id', $this->academy->id)
+                ->value('id');
+
+            $this->post(
+                route('academy.memberships.change'),
+                [
+                    'organization_id' => $this->academy->id,
+                    'operation' => 'enroll',
+                    'student_id' => $studentId,
+                    'plan_id' => $planId,
+                    'due_days' => 7,
+                ]
+            )->assertSessionHasNoErrors();
+
+            $membershipId = DB::table(
+                'academy_student_memberships'
+            )->where(
+                'organization_id',
+                $this->academy->id
+            )->where('student_id', $studentId)->value('id');
+
+            $this->assertNotNull($membershipId);
+
+            $this->assertDatabaseHas('academy_invoices', [
+                'organization_id' => $this->academy->id,
+                'membership_id' => $membershipId,
+                'total_minor' => 5000,
+            ]);
+
+            $this->post(
+                route('academy.memberships.change'),
+                [
+                    'organization_id' => $this->academy->id,
+                    'operation' => 'pause',
+                    'membership_id' => $membershipId,
+                ]
+            )->assertSessionHasNoErrors();
+
+            $this->assertDatabaseHas(
+                'academy_student_memberships',
+                [
+                    'id' => $membershipId,
+                    'status' => 'paused',
+                    'next_billing_on' => null,
+                ]
+            );
+
+            $this->travelTo(
+                Carbon::parse(
+                    '2027-02-15 12:00:00',
+                    'Asia/Kuala_Lumpur'
+                )
+            );
+
+            $this->post(
+                route('academy.memberships.change'),
+                [
+                    'organization_id' => $this->academy->id,
+                    'operation' => 'resume',
+                    'membership_id' => $membershipId,
+                    'due_days' => 7,
+                ]
+            )->assertSessionHasNoErrors();
+
+            $this->assertDatabaseHas(
+                'academy_student_memberships',
+                [
+                    'id' => $membershipId,
+                    'status' => 'active',
+                    'next_billing_on' => '2027-03-01',
+                ]
+            );
+
+            $this->assertDatabaseHas('academy_invoices', [
+                'organization_id' => $this->academy->id,
+                'membership_id' => $membershipId,
+                'total_minor' => 13000,
+                'period_start' => '2027-02-15',
+            ]);
+
+            foreach (['enrolled', 'paused', 'resumed'] as $action) {
+                $this->assertDatabaseHas('audit_logs', [
+                    'organization_id' => $this->academy->id,
+                    'actor_id' => $actor->id,
+                    'module' => 'membership_finance',
+                    'action' => $action,
+                ]);
+            }
+
+            $this->get(
+                route('academy.memberships.index')
+            )->assertOk()
+                ->assertSee('Membership HTTP Student')
+                ->assertSee('180.00')
+                ->assertSee('50.00');
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    public function test_membership_routes_remain_feature_locked(): void
+    {
+        $this->loginAs('owner');
+
+        config([
+            'organization.authorization_enabled' => false,
+        ]);
+
+        $response = $this->get(
+            route('academy.memberships.index')
+        );
+
+        $this->assertContains(
+            $response->getStatusCode(),
+            [403, 404]
+        );
+    }
+
+    public function test_membership_write_rolls_back_when_audit_fails(): void
+    {
+        $this->loginAs('owner');
+
+        config([
+            'audit.modules.membership_finance.actions' => [],
+        ]);
+
+        $this->post(
+            route('academy.memberships.change'),
+            $this->membershipPlanPayload()
+        )->assertSessionHasErrors('membership');
+
+        $this->assertDatabaseCount(
+            'academy_membership_plans',
+            0
+        );
+
+        $this->assertDatabaseMissing('audit_logs', [
+            'module' => 'membership_finance',
+            'action' => 'plan_created',
+        ]);
+    }
+
+    public function test_membership_enrollment_rolls_back_when_audit_fails(): void
+    {
+        $actor = $this->loginAs('owner');
+
+        $studentId = $this->membershipFinanceStudent();
+
+        $planId = app(
+            AcademyMembershipLifecycleService::class
+        )->createPlan(
+            $this->academy->id,
+            $actor->id,
+            'Audit Rollback Plan',
+            'calendar',
+            '130.00',
+            '50.00'
+        );
+
+        config([
+            'audit.modules.membership_finance.actions' => [],
+        ]);
+
+        $this->post(
+            route('academy.memberships.change'),
+            [
+                'organization_id' => $this->academy->id,
+                'operation' => 'enroll',
+                'student_id' => $studentId,
+                'plan_id' => $planId,
+                'due_days' => 7,
+            ]
+        )->assertSessionHasErrors('membership');
+
+        $this->assertDatabaseCount(
+            'academy_student_memberships',
+            0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_invoices',
+            0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_invoice_items',
+            0
+        );
     }
 }

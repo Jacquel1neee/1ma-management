@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 
 class ManagementNavigationService
 {
@@ -34,6 +35,11 @@ class ManagementNavigationService
                 ['academy.teaching.*'],
                 ['owner', 'admin', 'coach'],
             ],
+            'Membership' => [
+                'academy.memberships.index',
+                ['academy.memberships.*'],
+                ['owner'],
+            ],
             'Payroll' => [
                 'academy.operations.payroll',
                 ['academy.operations.payroll'],
@@ -62,6 +68,20 @@ class ManagementNavigationService
 
                 $visible = in_array($role, $roles, true);
                 $available = $visible && Route::has($route);
+
+                if ($item['label'] === 'Membership') {
+                    $available = $available
+                        && Schema::hasTable(
+                            'academy_membership_plans'
+                        )
+                        && Schema::hasTable(
+                            'academy_invoices'
+                        )
+                        && Schema::hasColumn(
+                            'academy_student_memberships',
+                            'billing_anchor_on'
+                        );
+                }
 
                 if ($item['label'] === 'Settings') {
 

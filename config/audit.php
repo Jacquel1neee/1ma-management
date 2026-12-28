@@ -7,6 +7,33 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+
+        'membership_finance' => [
+            'actions' => [
+                'plan_created',
+                'plan_disabled',
+                'enrolled',
+                'paused',
+                'resumed',
+                'invoice_issued',
+            ],
+            'fields' => [
+                'plan_id',
+                'membership_id',
+                'student_id',
+                'invoice_id',
+                'status',
+                'billing_mode',
+                'billing_anchor_on',
+                'next_billing_on',
+                'monthly_fee_minor',
+                'registration_fee_minor',
+                'total_minor',
+                'currency',
+                'is_active',
+            ],
+        ],
+
         'bank_accounts' => [
             'actions' => ['create', 'default', 'disable'],
             'fields' => ['scope'],

@@ -250,3 +250,5 @@ require __DIR__.'/academy-attendance.php';
 require __DIR__.'/academy-operations.php';
 
 require __DIR__.'/bank-accounts.php';
+
+require __DIR__.'/academy-memberships.php';
