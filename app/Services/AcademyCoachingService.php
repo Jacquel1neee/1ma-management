@@ -349,6 +349,15 @@ class AcademyCoachingService
                     'A class with a teaching record cannot be cancelled.'
                 );
 
+                abort_if(
+                    DB::table('academy_student_attendance')
+                        ->where('organization_id', $organizationId)
+                        ->where('class_session_id', $sessionId)
+                        ->exists(),
+                    409,
+                    'Class has student attendance history.'
+                );
+
                 $session->forceFill([
                     'status' => 'cancelled',
                     'cancelled_by' => $fresh->id,

@@ -111,6 +111,13 @@
     <h1>Coach &amp; Class Management</h1>
 
     <p>
+        <a href="{{ route('academy.attendance.index') }}">
+            Student Attendance
+        </a>
+    </p>
+
+
+    <p>
         <a href="{{ route('academy.teaching.index') }}">
             Teaching Attendance
             @if (in_array($role, ['owner', 'coach'], true))

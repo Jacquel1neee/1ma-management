@@ -7,6 +7,22 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'student_attendance' => [
+            'actions' => [
+                'recorded',
+                'corrected',
+                'policy_updated',
+            ],
+            'fields' => [
+                'session_id',
+                'student_id',
+                'status',
+                'reason',
+                'owner_override',
+                'correction_days',
+            ],
+        ],
+
         'teaching_attendance' => [
             'actions' => [
                 'submitted',
