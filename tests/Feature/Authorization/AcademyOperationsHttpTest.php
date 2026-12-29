@@ -545,9 +545,9 @@ class AcademyOperationsHttpTest extends TestCase
         return [$coach, $session];
     }
 
-    public function test_owner_can_record_approved_payroll_payment(): void
+    public function test_owner_can_generate_approved_payroll_obligation(): void
     {
-        [, $session] = $this->approveTeaching();
+        [$coach, $session] = $this->approveTeaching();
 
         $this->postJson(
             route('academy.operations.settle'),
@@ -555,20 +555,32 @@ class AcademyOperationsHttpTest extends TestCase
         )->assertRedirect();
 
         $this->assertDatabaseHas(
-            'academy_payroll_settlements',
+            'academy_outgoing_obligations',
             [
-                'coach_profile_id' => $session->coach_profile_id,
+                'organization_id' => $this->academy->id,
+                'recipient_user_id' => $coach->id,
+                'category' => 'payroll',
+                'currency' => $session->currency,
                 'total_minor' => 5000,
-                'period_month' => '2027-01',
+                'status' => 'issued',
             ]
         );
 
         $this->assertDatabaseHas(
-            'academy_payroll_settlement_items',
+            'academy_payroll_obligation_items',
             [
+                'organization_id' => $this->academy->id,
                 'class_session_id' => $session->id,
                 'amount_minor' => 5000,
             ]
+        );
+
+        $this->assertDatabaseCount(
+            'academy_payroll_settlements', 0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
         );
 
         $this->get(
@@ -582,7 +594,7 @@ class AcademyOperationsHttpTest extends TestCase
             );
     }
 
-    public function test_duplicate_salary_settlement_is_rejected(): void
+    public function test_duplicate_payroll_obligation_is_rejected(): void
     {
         [, $session] = $this->approveTeaching();
 
@@ -599,8 +611,15 @@ class AcademyOperationsHttpTest extends TestCase
         )->assertStatus(409);
 
         $this->assertDatabaseCount(
-            'academy_payroll_settlement_items',
-            1
+            'academy_payroll_obligation_items', 1
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 1
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
         );
     }
 
@@ -636,10 +655,7 @@ class AcademyOperationsHttpTest extends TestCase
     {
         [$coach, $session] = $this->approveTeaching();
 
-        $this->postJson(
-            route('academy.operations.settle'),
-            $this->paymentData($session)
-        )->assertRedirect();
+        $this->seedLegacyPayrollSettlement($session);
 
         $this->asCoach($coach);
 
@@ -1914,5 +1930,847 @@ class AcademyOperationsHttpTest extends TestCase
             'id' => $fixture[3],
             'status' => 'issued',
         ]);
+    }
+
+    public function test_payroll_generation_rejects_external_organization(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $data = $this->paymentData($session);
+
+        $data['organization_id'] = $this->externalAcademy()->id;
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $data
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 0
+        );
+    }
+
+    public function test_payroll_generation_rejects_wrong_currency(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $data = $this->paymentData($session);
+
+        $data['currency'] = $session->currency === 'USD'
+            ? 'EUR'
+            : 'USD';
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $data
+        )->assertStatus(409);
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 0
+        );
+    }
+
+    public function test_coach_cannot_generate_payroll_obligation(): void
+    {
+        [$coach, $session] = $this->approveTeaching();
+
+        $this->asCoach($coach);
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 0
+        );
+    }
+
+    public function test_payroll_generation_does_not_require_payment_details(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $data = $this->paymentData($session);
+
+        unset($data['paid_on'], $data['payment_reference']);
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $data
+        )->assertRedirect();
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 1
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_submissions', 0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
+        );
+    }
+
+    private function seedLegacyPayrollSettlement(
+        AcademyClassSession $session
+    ): int {
+        $data = $this->paymentData($session);
+
+        $this->assertTrue(app()->environment('testing'));
+
+        $this->assertSame(
+            'sqlite',
+            DB::connection()
+                ->getDriverName()
+        );
+
+        $this->assertSame(
+            ':memory:',
+            DB::connection()
+                ->getDatabaseName()
+        );
+
+        return DB::transaction(
+            function () use ($session, $data) {
+                $settlementId = DB::table(
+                    'academy_payroll_settlements'
+                )->insertGetId([
+                    'organization_id' => $this->academy->id,
+                    'coach_profile_id' => $session->coach_profile_id,
+                    'period_month' => $data['month'],
+                    'currency' => $session->currency,
+                    'total_minor' => $session->rate_snapshot_minor,
+                    'paid_on' => $data['paid_on'],
+                    'payment_reference' => $data['payment_reference'],
+                    'recorded_by' => auth()->id(),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                DB::table(
+                    'academy_payroll_settlement_items'
+                )->insert([
+                    'organization_id' => $this->academy->id,
+                    'settlement_id' => $settlementId,
+                    'class_session_id' => $session->id,
+                    'amount_minor' => $session->rate_snapshot_minor,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                return (int) $settlementId;
+            }
+        );
+    }
+
+    public function test_legacy_paid_class_cannot_generate_new_obligation(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $settlementId = $this->seedLegacyPayrollSettlement(
+            $session
+        );
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertStatus(409);
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_payroll_obligation_items', 0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payroll_settlements',
+            [
+                'id' => $settlementId,
+                'total_minor' => 5000,
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payroll_settlement_items',
+            [
+                'settlement_id' => $settlementId,
+                'class_session_id' => $session->id,
+                'amount_minor' => 5000,
+            ]
+        );
+    }
+
+    public function test_payroll_obligation_is_not_legacy_payment_history(): void
+    {
+        [$coach, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_obligations', 1
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
+        );
+
+        $this->assertDatabaseCount(
+            'academy_payroll_settlements', 0
+        );
+
+        $this->asCoach($coach);
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'history',
+                fn ($history) => $history->total() === 0
+            );
+    }
+
+    public function test_payroll_overview_shows_generated_obligation(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertSee('Generated salary obligations')
+            ->assertSee('Awaiting payment')
+            ->assertViewHas(
+                'payrollObligations',
+                function ($overview) {
+                    $item = $overview['items']->first();
+
+                    return $overview['ready']
+                        && $overview['items']->total() === 1
+                        && $item->total_minor === 5000
+                        && $item->confirmed_minor === 0
+                        && $item->outstanding_minor === 5000;
+                }
+            );
+    }
+
+    public function test_payroll_overview_is_private_to_recipient(): void
+    {
+        [$coach, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $number = DB::table(
+            'academy_outgoing_obligations'
+        )->value('obligation_number');
+
+        $this->asCoach($coach);
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertSee($number)
+            ->assertViewHas(
+                'payrollObligations',
+                fn ($overview) => $overview['items']->total() === 1
+            );
+
+        $this->asCoach($this->makeCoach());
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertDontSee($number)
+            ->assertViewHas(
+                'payrollObligations',
+                fn ($overview) => $overview['items']->total() === 0
+            );
+    }
+
+    public function test_payroll_overview_respects_selected_month(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-02',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'payrollObligations',
+                fn ($overview) => $overview['items']->total() === 0
+            );
+    }
+
+    public function test_payroll_overview_issued_obligation_is_not_paid(): void
+    {
+        [, $session] = $this->approveTeaching();
+
+        $this->postJson(
+            route('academy.operations.settle'),
+            $this->paymentData($session)
+        )->assertRedirect();
+
+        // An issued obligation alone cannot become confirmed income
+        // or confirmed outgoing payroll.
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments', 0
+        );
+
+        $this->get(
+            route('academy.operations.payroll', [
+                'month' => '2027-01',
+            ])
+        )->assertOk()
+            ->assertViewHas(
+                'payrollObligations',
+                fn ($overview) => $overview['items']->first()->confirmed_minor === 0
+                    && $overview['items']->first()->outstanding_minor === 5000
+            );
+    }
+
+    private function notificationFixture(
+        User $user,
+        Organization $academy,
+        string $title,
+        bool $read = false
+    ): int {
+        return DB::table('academy_notifications')->insertGetId([
+            'organization_id' => $academy->id,
+            'user_id' => $user->id,
+            'module' => 'payments',
+            'event_type' => 'payment_approved',
+            'event_key' => 'test:'.Str::uuid(),
+            'title' => $title,
+            'message' => 'Notification acceptance fixture.',
+            'read_at' => $read ? now() : null,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    public function test_notification_inbox_staff_roles(): void
+    {
+        foreach (['owner', 'admin', 'coach'] as $role) {
+            $user = $this->loginAs($role);
+
+            $title = 'Private notification '.$role;
+
+            $this->notificationFixture(
+                $user,
+                $this->academy,
+                $title
+            );
+
+            $this->get(route('academy.notifications.index'))
+                ->assertOk()
+                ->assertSee($title)
+                ->assertViewHas('unread', 1);
+        }
+    }
+
+    public function test_notification_inbox_recipient_and_tenant_isolation(): void
+    {
+        $owner = $this->loginAs();
+
+        $coach = $this->makeCoach();
+
+        $external = $this->externalAcademy();
+
+        $this->assign($owner, $external, 'owner');
+
+        $this->notificationFixture(
+            $owner,
+            $this->academy,
+            'LOCAL OWNER NOTICE'
+        );
+
+        $otherRecipient = $this->notificationFixture(
+            $coach,
+            $this->academy,
+            'PRIVATE COACH NOTICE'
+        );
+
+        $otherAcademy = $this->notificationFixture(
+            $owner,
+            $external,
+            'EXTERNAL ACADEMY NOTICE'
+        );
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertSee('LOCAL OWNER NOTICE')
+            ->assertDontSee('PRIVATE COACH NOTICE')
+            ->assertDontSee('EXTERNAL ACADEMY NOTICE')
+            ->assertViewHas('unread', 1);
+
+        foreach ([$otherRecipient, $otherAcademy] as $id) {
+            $this->post(route('academy.notifications.read', $id))
+                ->assertNotFound();
+
+            $this->assertDatabaseHas('academy_notifications', [
+                'id' => $id,
+                'read_at' => null,
+            ]);
+        }
+
+        $this->post(route('academy.notifications.read-all'))
+            ->assertRedirect(route('academy.notifications.index'));
+
+        foreach ([$otherRecipient, $otherAcademy] as $id) {
+            $this->assertDatabaseHas('academy_notifications', [
+                'id' => $id,
+                'read_at' => null,
+            ]);
+        }
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertViewHas('unread', 0);
+    }
+
+    public function test_notification_inbox_mark_read_is_idempotent(): void
+    {
+        $owner = $this->loginAs();
+
+        $id = $this->notificationFixture(
+            $owner,
+            $this->academy,
+            'READ STATE NOTICE'
+        );
+
+        $this->post(route('academy.notifications.read', $id))
+            ->assertRedirect(route('academy.notifications.index'));
+
+        $readAt = DB::table('academy_notifications')
+            ->where('id', $id)
+            ->value('read_at');
+
+        $this->assertNotNull($readAt);
+
+        $this->travel(1)->minutes();
+
+        $this->post(route('academy.notifications.read', $id))
+            ->assertRedirect(route('academy.notifications.index'));
+
+        $this->assertSame(
+            $readAt,
+            DB::table('academy_notifications')
+                ->where('id', $id)
+                ->value('read_at')
+        );
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertSee('READ STATE NOTICE')
+            ->assertViewHas('unread', 0);
+
+        $this->get(route('academy.notifications.index', [
+            'filter' => 'unread',
+        ]))->assertOk()
+            ->assertDontSee('READ STATE NOTICE');
+
+        $this->travelBack();
+    }
+
+    public function test_notification_inbox_pagination_and_unread_filter(): void
+    {
+        $owner = $this->loginAs();
+
+        for ($i = 1; $i <= 25; $i++) {
+            $this->notificationFixture(
+                $owner,
+                $this->academy,
+                sprintf('NOTICE-%03d-END', $i)
+            );
+        }
+
+        $this->notificationFixture(
+            $owner,
+            $this->academy,
+            'ALREADY READ NOTICE',
+            true
+        );
+
+        $this->get(route('academy.notifications.index', [
+            'filter' => 'unread',
+        ]))->assertOk()
+            ->assertViewHas('unread', 25)
+            ->assertViewHas('notifications', fn ($items) => $items->count() === 20
+                && $items->total() === 25
+            )
+            ->assertSee('NOTICE-025-END')
+            ->assertDontSee('NOTICE-001-END')
+            ->assertDontSee('ALREADY READ NOTICE');
+
+        $this->get(route('academy.notifications.index', [
+            'filter' => 'unread',
+            'page' => 2,
+        ]))->assertOk()
+            ->assertViewHas('notifications', fn ($items) => $items->count() === 5
+            )
+            ->assertSee('NOTICE-001-END')
+            ->assertDontSee('NOTICE-025-END');
+
+        $this->post(route('academy.notifications.read-all'))
+            ->assertRedirect(route('academy.notifications.index'));
+
+        $this->get(route('academy.notifications.index', [
+            'filter' => 'unread',
+        ]))->assertOk()
+            ->assertViewHas('unread', 0)
+            ->assertViewHas('notifications', fn ($items) => $items->total() === 0
+            );
+
+        $this->assertDatabaseCount('academy_notifications', 26);
+    }
+
+    public function test_notification_inbox_feature_locked(): void
+    {
+        $this->loginAs();
+
+        config(['organization.authorization_enabled' => false]);
+
+        $this->get(route('academy.notifications.index'))
+            ->assertNotFound();
+
+        $this->post(route('academy.notifications.read-all'))
+            ->assertNotFound();
+    }
+
+    public function test_notification_inbox_requires_authentication(): void
+    {
+        $this->get(route('academy.notifications.index'))
+            ->assertRedirect(route('login'));
+
+        $this->post(route('academy.notifications.read-all'))
+            ->assertRedirect(route('login'));
+    }
+
+    public function test_notification_inbox_rejects_get_mutations(): void
+    {
+        $owner = $this->loginAs();
+
+        $id = $this->notificationFixture(
+            $owner,
+            $this->academy,
+            'POST ONLY NOTICE'
+        );
+
+        $this->get(route('academy.notifications.read', $id))
+            ->assertStatus(405);
+
+        $this->get(route('academy.notifications.read-all'))
+            ->assertStatus(405);
+
+        $this->assertDatabaseHas('academy_notifications', [
+            'id' => $id,
+            'read_at' => null,
+        ]);
+    }
+
+    public function test_notification_inbox_escapes_notification_content(): void
+    {
+        $owner = $this->loginAs();
+
+        $title = '<script>alert("notification")</script>';
+
+        $this->notificationFixture(
+            $owner,
+            $this->academy,
+            $title
+        );
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertSee($title)
+            ->assertDontSee($title, false);
+    }
+
+    public function test_notification_inbox_header_unread_count(): void
+    {
+        $owner = $this->loginAs();
+
+        $this->notificationFixture(
+            $owner,
+            $this->academy,
+            'HEADER NOTICE'
+        );
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertSee('Notifications, 1 unread');
+
+        $this->post(route('academy.notifications.read-all'))
+            ->assertRedirect();
+
+        $this->get(route('academy.notifications.index'))
+            ->assertOk()
+            ->assertSee('Notifications, 0 unread');
+    }
+
+    public function test_notification_inbox_payer_isolation(): void
+    {
+        $payer = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => false,
+        ]);
+
+        $other = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => false,
+        ]);
+
+        $external = $this->externalAcademy();
+
+        $own = $this->notificationFixture(
+            $payer,
+            $this->academy,
+            'OWN PAYER RESULT'
+        );
+
+        $ownExternal = $this->notificationFixture(
+            $payer,
+            $external,
+            'OWN EXTERNAL PAYER RESULT'
+        );
+
+        $foreign = $this->notificationFixture(
+            $other,
+            $this->academy,
+            'OTHER PAYER PRIVATE RESULT'
+        );
+
+        $staffOnly = $this->notificationFixture(
+            $payer,
+            $this->academy,
+            'STAFF ONLY RESULT'
+        );
+
+        foreach ([$own, $ownExternal, $foreign] as $id) {
+            DB::table('academy_notifications')
+                ->where('id', $id)
+                ->update([
+                    'event_key' => 'payment:incoming:'.$id.':1:payment_approved',
+                ]);
+        }
+
+        DB::table('academy_notifications')
+            ->where('id', $staffOnly)
+            ->update([
+                'event_key' => 'payment:outgoing:'.$staffOnly.':1:payment_approved',
+            ]);
+
+        $this->actingAs($payer);
+
+        $this->get(route('academy.payer.notifications.index'))
+            ->assertOk()
+            ->assertSee('OWN PAYER RESULT')
+            ->assertSee('OWN EXTERNAL PAYER RESULT')
+            ->assertDontSee('OTHER PAYER PRIVATE RESULT')
+            ->assertDontSee('STAFF ONLY RESULT')
+            ->assertViewHas('unread', 2);
+
+        foreach ([$foreign, $staffOnly] as $id) {
+            $this->post(route('academy.payer.notifications.read', $id))
+                ->assertNotFound();
+        }
+
+        $this->post(route('academy.payer.notifications.read', $own))
+            ->assertRedirect(route('academy.payer.notifications.index'));
+
+        $this->assertNotNull(
+            DB::table('academy_notifications')
+                ->where('id', $own)
+                ->value('read_at')
+        );
+
+        $this->get(route('academy.payer.notifications.index'))
+            ->assertOk()
+            ->assertViewHas('unread', 1);
+
+        $this->post(route('academy.payer.notifications.read-all'))
+            ->assertRedirect(route('academy.payer.notifications.index'));
+
+        $this->get(route('academy.payer.notifications.index'))
+            ->assertOk()
+            ->assertViewHas('unread', 0);
+
+        foreach ([$foreign, $staffOnly] as $id) {
+            $this->assertDatabaseHas('academy_notifications', [
+                'id' => $id,
+                'read_at' => null,
+            ]);
+        }
+    }
+
+    public function test_notification_inbox_payer_requires_authentication(): void
+    {
+        $this->get(route('academy.payer.notifications.index'))
+            ->assertRedirect(route('login'));
+
+        $this->post(route('academy.payer.notifications.read-all'))
+            ->assertRedirect(route('login'));
+    }
+
+    public function test_notification_navigation_original_layout(): void
+    {
+        foreach (['owner', 'admin', 'coach'] as $role) {
+            $this->loginAs($role);
+
+            $response = $this->get(
+                route('academy.notifications.index')
+            )->assertOk();
+
+            $document = new \DOMDocument;
+
+            $previous = libxml_use_internal_errors(true);
+
+            try {
+                $document->loadHTML($response->getContent());
+            } finally {
+                libxml_clear_errors();
+                libxml_use_internal_errors($previous);
+            }
+
+            $xpath = new \DOMXPath($document);
+
+            foreach ([
+                'sidebar-navigation',
+                'management-mobile-nav',
+            ] as $class) {
+                $links = $xpath->query(
+                    '//*[contains(concat(" ", normalize-space(@class), " "), " '
+                    .$class.' ")]//a[@href="'
+                    .route('academy.notifications.index').'"]'
+                );
+
+                $this->assertGreaterThan(
+                    0,
+                    $links->length,
+                    'Missing notification navigation for '.$role.' in '.$class
+                );
+            }
+        }
+    }
+
+    public function test_notification_navigation_active_state(): void
+    {
+        $this->loginAs();
+
+        $response = $this->get(
+            route('academy.notifications.index')
+        )->assertOk();
+
+        $document = new \DOMDocument;
+
+        $previous = libxml_use_internal_errors(true);
+
+        try {
+            $document->loadHTML($response->getContent());
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+
+        $xpath = new \DOMXPath($document);
+
+        $links = $xpath->query(
+            '//a[@href="'.route('academy.notifications.index')
+            .'" and @aria-current="page"]'
+        );
+
+        $this->assertGreaterThanOrEqual(2, $links->length);
+    }
+
+    public function test_notification_navigation_inactive_payer_denied(): void
+    {
+        $payer = User::factory()->create([
+            'is_active' => false,
+            'must_change_password' => false,
+        ]);
+
+        $id = $this->notificationFixture(
+            $payer,
+            $this->academy,
+            'INACTIVE PAYER PRIVATE NOTICE'
+        );
+
+        $this->actingAs($payer);
+
+        $response = $this->get(
+            route('academy.payer.notifications.index')
+        );
+
+        $this->assertContains(
+            $response->getStatusCode(),
+            [302, 403]
+        );
+
+        $response->assertDontSee(
+            'INACTIVE PAYER PRIVATE NOTICE'
+        );
+
+        $response = $this->post(
+            route('academy.payer.notifications.read', $id)
+        );
+
+        $this->assertContains(
+            $response->getStatusCode(),
+            [302, 403]
+        );
+
+        $this->assertDatabaseHas('academy_notifications', [
+            'id' => $id,
+            'read_at' => null,
+        ]);
+    }
+
+    public function test_notification_navigation_payer_password_change_required(): void
+    {
+        $payer = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => true,
+        ]);
+
+        $this->actingAs($payer);
+
+        $response = $this->get(
+            route('academy.payer.notifications.index')
+        );
+
+        $this->assertContains(
+            $response->getStatusCode(),
+            [302, 403]
+        );
     }
 }

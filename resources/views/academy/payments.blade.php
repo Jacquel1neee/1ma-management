@@ -20,6 +20,29 @@
         </a>
     </div>
 
+
+    @if(\Illuminate\Support\Facades\Schema::hasTable('academy_outgoing_obligations')
+        && \Illuminate\Support\Facades\Schema::hasTable('academy_outgoing_submissions')
+        && \Illuminate\Support\Facades\Route::has('academy.operations.outgoing.index'))
+        <nav class="flex flex-wrap gap-2" aria-label="Payment workspace">
+            <a href="{{ route('academy.payments.index') }}"
+               aria-current="page"
+               class="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white">
+                {{ __('Incoming Payments') }}
+            </a>
+
+            <a href="{{ route('academy.operations.outgoing.index') }}"
+               class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">
+                {{ __('Outgoing Payments') }}
+            </a>
+
+            <a href="{{ route('academy.operations.payroll') }}"
+               class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">
+                {{ __('Payroll') }}
+            </a>
+        </nav>
+    @endif
+
     @if(session('payment_saved'))
         <div role="status"
              class="rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-800 dark:border-green-800 dark:bg-green-950 dark:text-green-200">
@@ -39,8 +62,8 @@
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
         @foreach([
             'pending' => __('Pending review'),
-            'confirmed' => __('Confirmed'),
-            'disputed' => __('Reported issues'),
+            'confirmed' => __('Approved'),
+            'disputed' => __('Rejected'),
         ] as $key => $label)
             <a href="{{ route('academy.payments.index', ['status' => $key]) }}"
                @if($status === $key) aria-current="page" @endif
@@ -84,7 +107,7 @@
                     </p>
 
                     <p class="text-sm capitalize">
-                        {{ __($submission->status) }}
+                        {{ __(['pending' => 'Pending', 'confirmed' => 'Approved', 'disputed' => 'Rejected'][$submission->status] ?? $submission->status) }}
                     </p>
                 </div>
             </div>
@@ -145,7 +168,7 @@
                 <div class="grid grid-cols-1 gap-4 border-t border-gray-200 pt-4 dark:border-gray-700 lg:grid-cols-2">
                     <details class="rounded-lg border border-gray-200 p-4 dark:border-gray-700">
                         <summary class="cursor-pointer font-medium">
-                            {{ __('Confirm receipt') }}
+                            {{ __('Approve') }}
                         </summary>
 
                         <form method="POST"
@@ -172,6 +195,7 @@
                                        step="0.01"
                                        inputmode="decimal"
                                        name="actual_amount"
+                                       value="{{ number_format($submission->amount_minor / 100, 2, '.', '') }}"
                                        required
                                        class="mt-1 w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900">
                             </label>
@@ -193,6 +217,7 @@
 
                                 <input type="text"
                                        name="bank_reference"
+                                       value="{{ $submission->transfer_reference }}"
                                        maxlength="120"
                                        required
                                        class="mt-1 w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900">
@@ -221,14 +246,14 @@
 
                             <button type="submit"
                                     class="w-full rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700">
-                                {{ __('Confirm receipt') }}
+                                {{ __('Approve') }}
                             </button>
                         </form>
                     </details>
 
                     <details class="rounded-lg border border-gray-200 p-4 dark:border-gray-700">
                         <summary class="cursor-pointer font-medium">
-                            {{ __('Report issue') }}
+                            {{ __('Reject') }}
                         </summary>
 
                         <form method="POST"
@@ -246,13 +271,13 @@
                                    value="issue">
 
                             <label class="block text-sm">
-                                {{ __('Issue type') }}
+                                {{ __('Reject reason') }}
 
                                 <select name="issue_code"
                                         required
                                         class="mt-1 w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900">
                                     <option value="">
-                                        {{ __('Select an issue') }}
+                                        {{ __('Select a reason') }}
                                     </option>
 
                                     @foreach([
@@ -282,7 +307,7 @@
                             </label>
 
                             <label class="block text-sm">
-                                {{ __('Explain the issue') }}
+                                {{ __('Explain the rejection') }}
 
                                 <textarea name="remarks"
                                           required
@@ -293,7 +318,7 @@
 
                             <button type="submit"
                                     class="w-full rounded-lg border border-red-600 px-4 py-2 text-sm font-semibold text-red-600">
-                                {{ __('Report issue') }}
+                                {{ __('Reject') }}
                             </button>
                         </form>
                     </details>
@@ -331,4 +356,7 @@
 
     {{ $submissions->links() }}
 </div>
+
+@include('academy.incoming-reconciliation')
+
 @endsection

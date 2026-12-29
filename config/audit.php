@@ -7,6 +7,48 @@ return [
     'capture_user_agent' => true,
 
     'modules' => [
+        'payment_retries' => [
+            'actions' => [
+                'authorized',
+                'revoked',
+                'consumed',
+            ],
+            'fields' => [
+                'direction',
+                'submission_id',
+                'authorization_id',
+                'payer_user_id',
+                'recipient_user_id',
+                'replacement_submission_id',
+            ],
+        ],
+
+        'outgoing_payments' => [
+            'actions' => [
+                'obligation_created',
+                'proof_submitted',
+                'proof_downloaded',
+                'bank_details_viewed',
+                'proof_resubmitted',
+                'receipt_confirmed',
+                'issue_reported',
+            ],
+            'fields' => [
+                'obligation_id',
+                'submission_id',
+                'receiving_bank_account_id',
+                'access_type',
+                'payer_user_id',
+                'amount_minor',
+                'actual_received_minor',
+                'issue_code',
+                'recipient_user_id',
+                'category',
+                'currency',
+                'total_minor',
+                'status',
+            ],
+        ],
 
         'payment_receipts' => [
             'actions' => [

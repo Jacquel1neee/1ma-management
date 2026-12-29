@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Schema;
 
 class ManagementNavigationService
 {
-    public function items(Request $request, array $items): array
+    private function originalItems(Request $request, array $items): array
     {
         $role = $request->attributes->get('active_role');
 
@@ -108,5 +108,76 @@ class ManagementNavigationService
         }
 
         return $result;
+    }
+
+    public function items(
+        Request $request,
+        array $items
+    ): array {
+        $resolved = $this->originalItems($request, $items);
+
+        if (! config('organization.authorization_enabled')) {
+            return $resolved;
+        }
+
+        $notificationHeader = app(
+            AcademyNotificationInbox::class
+        )->header($request);
+
+        foreach ($resolved as &$item) {
+            if (
+                ($item['permission'] ?? null) === 'notifications.view'
+                || ($item['route'] ?? null) === 'admin.notifications.index'
+                || in_array(
+                    $item['label'] ?? '',
+                    ['Notifications', 'Alerts'],
+                    true
+                )
+            ) {
+                $item['route'] = 'academy.notifications.index';
+
+                $item['available'] = $notificationHeader !== null
+                    && Route::has(
+                        'academy.notifications.index'
+                    );
+
+                $item['active'] = $item['available']
+                    && $request->routeIs('academy.notifications.*');
+            }
+
+            if (($item['route'] ?? null) === 'academy.payments.index') {
+                $item['available'] = $item['available']
+                    && Schema::hasTable(
+                        'academy_payment_receipt_events'
+                    )
+                    && Schema::hasTable(
+                        'academy_payment_authorizations'
+                    )
+                    && Schema::hasTable(
+                        'academy_notifications'
+                    );
+
+                $item['active'] = $item['available']
+                    && $request->routeIs(
+                        'academy.payments.*',
+                        'academy.operations.outgoing.*'
+                    );
+            }
+
+            if (
+                ($item['route'] ?? null) === 'academy.operations.payroll'
+                && $request->attributes->get('active_role') === 'coach'
+            ) {
+                $item['active'] = $item['available']
+                    && $request->routeIs(
+                        'academy.operations.payroll',
+                        'academy.operations.outgoing.*'
+                    );
+            }
+        }
+
+        unset($item);
+
+        return $resolved;
     }
 }

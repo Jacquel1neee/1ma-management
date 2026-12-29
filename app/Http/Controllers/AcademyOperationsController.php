@@ -220,19 +220,13 @@ class AcademyOperationsController extends Controller
             'currency' => [
                 'required', 'regex:/\A[A-Z]{3}\z/',
             ],
-            'paid_on' => [
-                'required', 'date_format:Y-m-d',
-            ],
-            'payment_reference' => [
-                'required', 'string', 'max:120',
-            ],
         ]);
 
-        $service->settle($request, $data);
+        $service->generateObligation($request, $data);
 
         return back()->with(
             'status',
-            'Salary payment recorded.'
+            'Salary obligation created. Payment and recipient confirmation are required.'
         );
     }
 

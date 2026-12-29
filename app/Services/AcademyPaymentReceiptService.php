@@ -26,7 +26,8 @@ class AcademyPaymentReceiptService
     private function pendingSubmission(
         int $organizationId,
         int $submissionId,
-        User $actor
+        User $actor,
+        bool $allowDisputed = false
     ): object {
         $submission = $this->query(
             'academy_payment_submissions',
@@ -44,10 +45,32 @@ class AcademyPaymentReceiptService
             403
         );
 
-        if ($submission->status !== 'pending') {
+        if (
+            $submission->status !== 'pending'
+            && ! (
+                $allowDisputed
+                && $submission->status === 'disputed'
+            )
+        ) {
             throw new DomainException(
                 'This payment submission has already been reviewed.'
             );
+        }
+
+        if ($submission->status === 'disputed') {
+            if (
+                $this->query(
+                    'academy_payment_submissions',
+                    $organizationId
+                )->where(
+                    'previous_submission_id',
+                    $submissionId
+                )->exists()
+            ) {
+                throw new DomainException(
+                    'A replacement submission already exists.'
+                );
+            }
         }
 
         return $submission;
@@ -61,7 +84,8 @@ class AcademyPaymentReceiptService
         string $status,
         ?int $actualAmount = null,
         ?string $issueCode = null,
-        ?string $remarks = null
+        ?string $remarks = null,
+        string $previousStatus = 'pending'
     ): void {
         $record = new AcademyPaymentReceiptEvent;
 
@@ -70,13 +94,30 @@ class AcademyPaymentReceiptService
             'submission_id' => $submissionId,
             'actor_id' => $actor->id,
             'event_type' => $event,
-            'previous_status' => 'pending',
+            'previous_status' => $previousStatus,
             'new_status' => $status,
             'actual_received_minor' => $actualAmount,
             'issue_code' => $issueCode,
             'remarks' => $remarks,
             'occurred_at_utc' => CarbonImmutable::now('UTC'),
         ])->saveOrFail();
+
+        $notificationType = match ($event) {
+            'receipt_confirmed' => 'payment_approved',
+            'issue_reported' => 'payment_rejected',
+            default => null,
+        };
+
+        if ($notificationType !== null) {
+            app(AcademyPaymentNotificationService::class)
+                ->record(
+                    'incoming',
+                    $organizationId,
+                    $submissionId,
+                    (int) $record->id,
+                    $notificationType
+                );
+        }
     }
 
     public function confirm(
@@ -86,8 +127,16 @@ class AcademyPaymentReceiptService
         int $actualAmount,
         string $receivedOn,
         string $bankReference,
-        ?string $remarks = null
+        ?string $remarks = null,
+        bool $reconcile = false,
+        bool $finalSettlementVerified = false
     ): int {
+        if ($reconcile && ! $finalSettlementVerified) {
+            throw new DomainException(
+                'Final bank settlement must be verified.'
+            );
+        }
+
         return $this->authorization->write(
             $request,
             $organizationId,
@@ -100,15 +149,52 @@ class AcademyPaymentReceiptService
                 $actualAmount,
                 $receivedOn,
                 $bankReference,
-                $remarks
+                $remarks,
+                $reconcile
             ): int {
                 $organizationId = (int) $organization->id;
 
                 $submission = $this->pendingSubmission(
                     $organizationId,
                     $submissionId,
-                    $actor
+                    $actor,
+                    $reconcile
                 );
+
+                if ($submission) {
+                    try {
+                        app(AcademyRetryReservationGuard::class)
+                            ->assertNoUnresolvedLocked(
+                                'incoming',
+                                (int) $submission->organization_id,
+                                (int) $submission->id
+                            );
+                    } catch (DomainException $exception) {
+                        abort(409, $exception->getMessage());
+                    }
+                }
+
+                if ($reconcile) {
+                    if (
+                        $submission->status !== 'disputed'
+                        || $submission->issue_code !== 'wrong_amount'
+                        || $submission->actual_received_minor === null
+                        || (int) $submission->actual_received_minor <= 0
+                        || $actualAmount !== (int) $submission->actual_received_minor
+                        || $actualAmount > (int) $submission->amount_minor
+                        || trim($remarks ?? '') === ''
+                    ) {
+                        throw new DomainException(
+                            'Receipt is not eligible for formal reconciliation.'
+                        );
+                    }
+
+                    app(AcademyPaymentProofStorage::class)->verify(
+                        $organizationId,
+                        $submission->proof_path,
+                        $submission->proof_sha256
+                    );
+                }
 
                 $bankReference = trim($bankReference);
 
@@ -150,7 +236,7 @@ class AcademyPaymentReceiptService
                     );
                 }
 
-                if ($actualAmount !== (int) $submission->amount_minor) {
+                if ((! $reconcile && $actualAmount !== (int) $submission->amount_minor)) {
                     throw new DomainException(
                         'Received amount differs from submitted amount. Report an issue first.'
                     );
@@ -305,7 +391,8 @@ class AcademyPaymentReceiptService
                     'confirmed',
                     $actualAmount,
                     null,
-                    $remarks
+                    $remarks,
+                    previousStatus: $submission->status
                 );
 
                 $this->audit->record(
@@ -313,7 +400,7 @@ class AcademyPaymentReceiptService
                     action: 'receipt_confirmed',
                     actor: $actor,
                     oldValues: [
-                        'status' => 'pending',
+                        'status' => $submission->status,
                         'invoice_status' => $invoice->status,
                     ],
                     newValues: [
@@ -360,8 +447,71 @@ class AcademyPaymentReceiptService
                 $submission = $this->pendingSubmission(
                     $organizationId,
                     $submissionId,
-                    $actor
+                    $actor,
+                    true
                 );
+
+                if ($submission) {
+                    try {
+                        app(AcademyRetryReservationGuard::class)
+                            ->assertNoUnresolvedLocked(
+                                'incoming',
+                                (int) $submission->organization_id,
+                                (int) $submission->id
+                            );
+                    } catch (DomainException $exception) {
+                        abort(409, $exception->getMessage());
+                    }
+                }
+
+                $previousStatus = $submission->status;
+
+                if (
+                    $this->query(
+                        'academy_payments',
+                        $organizationId
+                    )->where(
+                        'submission_id',
+                        $submissionId
+                    )->exists()
+                ) {
+                    throw new DomainException(
+                        'A confirmed payment cannot be reassessed.'
+                    );
+                }
+
+                if (
+                    $previousStatus === 'disputed'
+                    && $submission->actual_received_minor !== null
+                    && (int) $submission->actual_received_minor > 0
+                    && (
+                        $actualAmount === null
+                        || $actualAmount < (int) $submission->actual_received_minor
+                    )
+                ) {
+                    throw new DomainException(
+                        'Previously reported funds cannot be reduced without formal resolution.'
+                    );
+                }
+
+                if (
+                    $actualAmount !== null
+                    && $actualAmount > 99999999
+                ) {
+                    throw new DomainException(
+                        'Invalid actual receipt amount.'
+                    );
+                }
+
+                if (
+                    $issueCode === 'not_received'
+                    && $actualAmount !== null
+                    && $actualAmount > 0
+                ) {
+                    throw new DomainException(
+                        'Positive receipts cannot be reported as not received.'
+                    );
+                }
 
                 $remarks = trim($remarks);
 
@@ -403,7 +553,8 @@ class AcademyPaymentReceiptService
                     'disputed',
                     $actualAmount,
                     $issueCode,
-                    $remarks
+                    $remarks,
+                    $previousStatus
                 );
 
                 $this->audit->record(
@@ -411,7 +562,7 @@ class AcademyPaymentReceiptService
                     action: 'issue_reported',
                     actor: $actor,
                     oldValues: [
-                        'status' => 'pending',
+                        'status' => $previousStatus,
                     ],
                     newValues: [
                         'submission_id' => $submissionId,

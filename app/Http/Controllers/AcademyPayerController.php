@@ -58,6 +58,89 @@ class AcademyPayerController extends Controller
         return $payer;
     }
 
+    private function payerNotificationQuery(Request $request)
+    {
+        $payer = $this->payer($request);
+
+        abort_unless(
+            Schema::hasTable('academy_notifications'),
+            503
+        );
+
+        return DB::table('academy_notifications as n')
+            ->where('n.user_id', $payer->id)
+            ->where('n.module', 'payments')
+            ->whereIn('n.event_type', [
+                'payment_approved',
+                'payment_rejected',
+            ])
+            ->where('n.event_key', 'like', 'payment:incoming:%')
+            ->whereExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('organizations as o')
+                    ->whereColumn('o.id', 'n.organization_id')
+                    ->where('o.is_active', true);
+            });
+    }
+
+    public function notifications(Request $request)
+    {
+        $query = $this->payerNotificationQuery($request);
+
+        $unread = (clone $query)
+            ->whereNull('n.read_at')
+            ->count();
+
+        $notifications = $query
+            ->join('organizations as o', 'o.id', '=', 'n.organization_id')
+            ->select([
+                'n.id',
+                'n.title',
+                'n.message',
+                'n.read_at',
+                'n.created_at',
+                'o.name as academy_name',
+            ])
+            ->orderByDesc('n.id')
+            ->paginate(20);
+
+        return response()
+            ->view('academy.payer-notifications', [
+                'notifications' => $notifications,
+                'unread' => $unread,
+            ])
+            ->header('Cache-Control', 'private, no-store, max-age=0')
+            ->header('Referrer-Policy', 'no-referrer')
+            ->header('X-Robots-Tag', 'noindex, nofollow');
+    }
+
+    public function readNotification(Request $request, int $notification)
+    {
+        $query = $this->payerNotificationQuery($request)
+            ->where('n.id', $notification);
+
+        abort_unless((clone $query)->exists(), 404);
+
+        $query->whereNull('n.read_at')->update([
+            'read_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return redirect()->route('academy.payer.notifications.index');
+    }
+
+    public function readAllNotifications(Request $request)
+    {
+        $this->payerNotificationQuery($request)
+            ->whereNull('n.read_at')
+            ->update([
+                'read_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        return redirect()->route('academy.payer.notifications.index');
+    }
+
     public function index(Request $request)
     {
         $payer = $this->payer($request);
@@ -153,7 +236,14 @@ class AcademyPayerController extends Controller
                         ->whereColumn('child.previous_submission_id', 's.id');
                 })
                 ->orderByDesc('s.id')
-                ->get(['s.id', 's.transfer_reference']);
+                ->get([
+                    's.id',
+                    's.transfer_reference',
+                    's.amount_minor',
+                    's.transferred_on',
+                    's.issue_code',
+                    's.actual_received_minor',
+                ]);
         }
 
         $history = DB::table('academy_payment_submissions as s')

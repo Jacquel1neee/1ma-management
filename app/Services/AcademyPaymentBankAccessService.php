@@ -132,7 +132,27 @@ class AcademyPaymentBankAccessService
             $pending = DB::table('academy_payment_submissions')
                 ->where('organization_id', $organizationId)
                 ->where('invoice_id', $invoice->id)
-                ->where('status', 'pending')
+                ->where(function ($query) {
+                    $query->where('status', 'pending')
+                        ->orWhere(function ($dispute) {
+                            $dispute->where('status', 'disputed')
+                                ->whereNotExists(function ($replacement) {
+                                    $replacement->selectRaw('1')
+                                        ->from(
+                                            'academy_payment_submissions as replacement'
+                                        )->whereColumn(
+                                            'replacement.organization_id',
+                                            'academy_payment_submissions.organization_id'
+                                        )->whereColumn(
+                                            'replacement.invoice_id',
+                                            'academy_payment_submissions.invoice_id'
+                                        )->whereColumn(
+                                            'replacement.previous_submission_id',
+                                            'academy_payment_submissions.id'
+                                        );
+                                });
+                        });
+                })
                 ->exists();
 
             if ($pending) {

@@ -2,11 +2,15 @@
 
 namespace App\Services;
 
+use App\Models\AcademyOutgoingObligation;
+use App\Models\AcademyPayrollObligationItem;
 use App\Models\Organization;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class AcademyPayrollSettlementService
 {
@@ -93,134 +97,182 @@ class AcademyPayrollSettlementService
                 'sessions.ends_at_utc',
                 '<=',
                 CarbonImmutable::now('UTC')->format('Y-m-d H:i:s')
-            )->whereNull('items.id');
+            )->whereNull('items.id')
+            ->when(
+                Schema::hasTable(
+                    'academy_payroll_obligation_items'
+                ),
+                fn ($builder) => $builder->whereNotExists(function ($query) {
+                    $query->selectRaw('1')
+                        ->from('academy_payroll_obligation_items as reserved')
+                        ->whereColumn(
+                            'reserved.organization_id',
+                            'sessions.organization_id'
+                        )->whereColumn(
+                            'reserved.class_session_id',
+                            'sessions.id'
+                        );
+                })
+            );
+    }
+
+    public function generateObligation(
+        Request $request,
+        array $data
+    ): int {
+        $organizationId = (int) ($data['organization_id'] ?? 0);
+        $coachProfileId = (int) ($data['coach_profile_id'] ?? 0);
+        $month = (string) ($data['month'] ?? '');
+        $currency = (string) ($data['currency'] ?? '');
+
+        $authorization = app(AcademyOutgoingAuthorization::class);
+
+        $authorization->owner($request, $organizationId);
+
+        abort_unless(
+            Schema::hasTable(
+                'academy_payroll_obligation_items'
+            ),
+            503
+        );
+
+        abort_unless(
+            $coachProfileId > 0
+            && preg_match('/\A[0-9]{4}-(0[1-9]|1[0-2])\z/', $month)
+            && preg_match('/\A[A-Z]{3}\z/', $currency),
+            422
+        );
+
+        return $authorization->ownerWrite(
+            $request,
+            $organizationId,
+            function (
+                Organization $academy,
+                User $fresh
+            ) use (
+                $request,
+                $authorization,
+                $organizationId,
+                $coachProfileId,
+                $month,
+                $currency
+            ) {
+                $profile = DB::table('academy_coach_profiles')
+                    ->where('organization_id', $organizationId)
+                    ->where('id', $coachProfileId)
+                    ->lockForUpdate()
+                    ->first();
+
+                abort_unless($profile, 404);
+
+                $recipientId = (int) $profile->user_id;
+
+                abort_if(
+                    $recipientId === (int) $fresh->id,
+                    422,
+                    'Self-payment is not supported.'
+                );
+
+                $authorization->eligibleRecipient(
+                    $organizationId,
+                    $recipientId
+                );
+
+                $rows = $this->payable($academy, $month)
+                    ->where(
+                        'sessions.coach_profile_id',
+                        $coachProfileId
+                    )->where('sessions.currency', $currency)
+                    ->get([
+                        'sessions.id',
+                        'sessions.rate_snapshot_minor',
+                    ]);
+
+                abort_if(
+                    $rows->isEmpty(),
+                    409,
+                    'No approved unreserved classes.'
+                );
+
+                abort_unless(
+                    $rows->pluck('id')->unique()->count()
+                        === $rows->count(),
+                    409
+                );
+
+                $total = (int) $rows->sum('rate_snapshot_minor');
+
+                abort_unless(
+                    $total > 0 && $total <= 99999999,
+                    422
+                );
+
+                foreach ($rows as $row) {
+                    abort_if(
+                        (int) $row->rate_snapshot_minor < 0,
+                        409
+                    );
+                }
+
+                $obligation = new AcademyOutgoingObligation;
+
+                $obligation->forceFill([
+                    'organization_id' => $organizationId,
+                    'recipient_user_id' => $recipientId,
+                    'created_by' => $fresh->id,
+                    'category' => 'payroll',
+                    'description' => 'Teaching salary '.$month,
+                    'obligation_number' => 'OUT-'.
+                        Str::upper(
+                            (string) Str::ulid()
+                        ),
+                    'currency' => $currency,
+                    'total_minor' => $total,
+                    'issued_on' => CarbonImmutable::now(
+                        $academy->timezone
+                    )->format('Y-m-d'),
+                    'due_on' => null,
+                    'status' => 'issued',
+                ])->save();
+
+                foreach ($rows as $row) {
+                    $item = new AcademyPayrollObligationItem;
+
+                    $item->forceFill([
+                        'organization_id' => $organizationId,
+                        'obligation_id' => $obligation->id,
+                        'class_session_id' => $row->id,
+                        'amount_minor' => $row->rate_snapshot_minor,
+                    ])->save();
+                }
+
+                $this->audit->record(
+                    module: 'outgoing_payments',
+                    action: 'obligation_created',
+                    actor: $fresh,
+                    subject: $obligation,
+                    newValues: [
+                        'obligation_id' => $obligation->id,
+                        'recipient_user_id' => $recipientId,
+                        'category' => 'payroll',
+                        'currency' => $currency,
+                        'total_minor' => $total,
+                        'status' => 'issued',
+                    ],
+                    request: $request,
+                    organizationId: $organizationId
+                );
+
+                return (int) $obligation->id;
+            }
+        );
     }
 
     public function settle(
         Request $request,
         array $data
     ): void {
-        [$actor, $organizationId] =
-            $this->authorization->owner(
-                $request,
-                (int) $data['organization_id']
-            );
-
-        $this->transaction->run(
-            $actor,
-            function (
-                Organization $academy,
-                User $fresh
-            ) use (
-                $request,
-                $data,
-                $organizationId
-            ) {
-                $this->authorization->owner(
-                    $request,
-                    $organizationId
-                );
-
-                abort_unless(
-                    (int) $academy->id === $organizationId,
-                    403
-                );
-
-                $paidOn = $data['paid_on'];
-
-                abort_if(
-                    $paidOn > CarbonImmutable::now(
-                        $academy->timezone
-                    )->format('Y-m-d'),
-                    422,
-                    'Payment date cannot be in the future.'
-                );
-
-                $rows = $this->payable(
-                    $academy,
-                    $data['month']
-                )->where(
-                    'sessions.coach_profile_id',
-                    $data['coach_profile_id']
-                )->where(
-                    'sessions.currency',
-                    $data['currency']
-                )->get([
-                    'sessions.id',
-                    'sessions.rate_snapshot_minor',
-                    'sessions.ends_at_utc',
-                ]);
-
-                abort_if(
-                    $rows->isEmpty(),
-                    409,
-                    'No approved unpaid classes.'
-                );
-
-                foreach ($rows as $row) {
-                    $classDate = CarbonImmutable::parse(
-                        $row->ends_at_utc,
-                        'UTC'
-                    )->setTimezone(
-                        $academy->timezone
-                    )->format('Y-m-d');
-
-                    abort_if(
-                        $paidOn < $classDate,
-                        422,
-                        'Payment precedes class completion.'
-                    );
-                }
-
-                $total = (int) $rows->sum(
-                    'rate_snapshot_minor'
-                );
-
-                // An accounting record only. No external
-                // transfer or banking API is invoked.
-                $settlementId = DB::table(
-                    'academy_payroll_settlements'
-                )->insertGetId([
-                    'organization_id' => $organizationId,
-                    'coach_profile_id' => $data['coach_profile_id'],
-                    'period_month' => $data['month'],
-                    'currency' => $data['currency'],
-                    'total_minor' => $total,
-                    'paid_on' => $paidOn,
-                    'payment_reference' => $data['payment_reference'],
-                    'recorded_by' => $fresh->id,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-
-                foreach ($rows as $row) {
-                    DB::table(
-                        'academy_payroll_settlement_items'
-                    )->insert([
-                        'organization_id' => $organizationId,
-                        'settlement_id' => $settlementId,
-                        'class_session_id' => $row->id,
-                        'amount_minor' => $row->rate_snapshot_minor,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-
-                $this->audit->record(
-                    module: 'payroll_settlement',
-                    action: 'recorded',
-                    actor: $fresh,
-                    newValues: [
-                        'settlement_id' => $settlementId,
-                        'coach_profile_id' => (int) $data['coach_profile_id'],
-                        'period_month' => $data['month'],
-                        'class_count' => $rows->count(),
-                    ],
-                    request: $request,
-                    organizationId: $organizationId
-                );
-            }
-        );
+        $this->generateObligation($request, $data);
     }
 
     public function overview(
@@ -287,6 +339,9 @@ class AcademyPayrollSettlementService
 
         return [
             'academy' => $academy,
+            'payrollObligations' => app(
+                AcademyPayrollObligationOverview::class
+            )->forMonth($request, $month),
             'role' => $role,
             'month' => $month,
             'unpaid' => $unpaid->select([

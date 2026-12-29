@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\AcademyNotificationController;
+use App\Http\Controllers\AcademyPayerController;
 use App\Http\Controllers\Auth\ForcePasswordChangeController;
 use App\Http\Controllers\Auth\OrganizationSwitchController;
 use App\Http\Controllers\Auth\RoleSwitchController;
@@ -258,3 +260,43 @@ require __DIR__.'/academy-payment-proofs.php';
 require __DIR__.'/academy-payments.php';
 
 require __DIR__.'/academy-payer.php';
+
+Route::middleware(['auth'])->group(function () {
+    Route::get(
+        '/academy/notifications',
+        [AcademyNotificationController::class, 'index']
+    )->name('academy.notifications.index');
+
+    Route::post(
+        '/academy/notifications/read-all',
+        [AcademyNotificationController::class, 'readAll']
+    )->middleware('throttle:30,1')
+        ->name('academy.notifications.read-all');
+
+    Route::post(
+        '/academy/notifications/{notification}/read',
+        [AcademyNotificationController::class, 'read']
+    )->whereNumber('notification')
+        ->middleware('throttle:60,1')
+        ->name('academy.notifications.read');
+});
+
+Route::middleware(['auth'])->group(function () {
+    Route::get(
+        '/academy/payer/notifications',
+        [AcademyPayerController::class, 'notifications']
+    )->name('academy.payer.notifications.index');
+
+    Route::post(
+        '/academy/payer/notifications/read-all',
+        [AcademyPayerController::class, 'readAllNotifications']
+    )->middleware('throttle:30,1')
+        ->name('academy.payer.notifications.read-all');
+
+    Route::post(
+        '/academy/payer/notifications/{notification}/read',
+        [AcademyPayerController::class, 'readNotification']
+    )->whereNumber('notification')
+        ->middleware('throttle:60,1')
+        ->name('academy.payer.notifications.read');
+});

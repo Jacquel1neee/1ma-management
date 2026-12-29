@@ -129,6 +129,49 @@ class AcademyPaymentController extends Controller
     {
         [, $organizationId] = $this->context($request);
 
+        if ($request->input('operation') === 'reconcile') {
+            $reconciliation = $request->validate([
+                'organization_id' => ['required', 'integer', 'min:1'],
+                'submission_id' => ['required', 'integer', 'min:1'],
+                'actual_amount' => [
+                    'required',
+                    'regex:/\A[0-9]{1,6}(?:\.[0-9]{1,2})?\z/',
+                ],
+                'received_on' => ['required', 'date_format:Y-m-d'],
+                'bank_reference' => ['required', 'string', 'max:120'],
+                'remarks' => ['required', 'string', 'max:500'],
+                'receipt_verified' => ['required', 'accepted'],
+                'final_settlement_verified' => ['required', 'accepted'],
+            ]);
+
+            try {
+                app(
+                    AcademyPaymentReceiptService::class
+                )->confirm(
+                    $request,
+                    (int) $reconciliation['organization_id'],
+                    (int) $reconciliation['submission_id'],
+                    app(AcademyBillingPeriod::class)->minor(
+                        (string) $reconciliation['actual_amount']
+                    ),
+                    $reconciliation['received_on'],
+                    $reconciliation['bank_reference'],
+                    $reconciliation['remarks'],
+                    true,
+                    $request->boolean('final_settlement_verified')
+                );
+            } catch (DomainException|InvalidArgumentException $e) {
+                throw ValidationException::withMessages([
+                    'reconciliation' => $e->getMessage(),
+                ]);
+            }
+
+            return back()->with(
+                'status',
+                'Actual receipt reconciled and confirmed.'
+            );
+        }
+
         $data = $request->validate([
             'organization_id' => ['required', 'integer', 'min:1'],
             'submission_id' => ['required', 'integer', 'min:1'],

@@ -9,6 +9,39 @@
 </head>
 
 <body class="min-h-screen bg-gray-50 text-gray-900 dark:bg-gray-950 dark:text-gray-100">
+
+    @if(\Illuminate\Support\Facades\Schema::hasTable('academy_notifications'))
+        <div style="max-width:760px;margin:12px auto;padding:0 16px">
+            @php
+                $payerUnreadNotifications = \Illuminate\Support\Facades\DB::table('academy_notifications as n')
+                    ->where('n.user_id', auth()->id())
+                    ->where('n.module', 'payments')
+                    ->whereIn('n.event_type', ['payment_approved', 'payment_rejected'])
+                    ->where('n.event_key', 'like', 'payment:incoming:%')
+                    ->whereNull('n.read_at')
+                    ->whereExists(function ($query) {
+                        $query->selectRaw('1')
+                            ->from('organizations as o')
+                            ->whereColumn('o.id', 'n.organization_id')
+                            ->where('o.is_active', true);
+                    })
+                    ->count();
+            @endphp
+
+            <a href="{{ route('academy.payer.notifications.index') }}"
+               aria-label="Notifications, {{ $payerUnreadNotifications }} unread">
+                Notifications
+
+                @if($payerUnreadNotifications > 0)
+                    <span style="display:inline-block;background:#df2029;color:white;border-radius:999px;padding:2px 7px;font-size:12px">
+                        {{ $payerUnreadNotifications > 99 ? '99+' : $payerUnreadNotifications }}
+                    </span>
+                @endif
+            </a>
+        </div>
+    @endif
+
+
 <header class="border-b border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
     <div class="mx-auto flex max-w-4xl items-center justify-between gap-4 px-4 py-4">
         <span class="font-semibold">{{ config('app.name') }}</span>
@@ -106,7 +139,7 @@
                     </div>
                 </dl>
 
-                @if(!$grant->pending && $grant->outstanding_minor > 0)
+                @if(!$grant->pending && $grant->outstanding_minor > 0 && $grant->resubmissions->isEmpty())
                     <details class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
                         <summary class="cursor-pointer text-sm font-medium">
                             {{ __('View bank transfer details') }}
@@ -152,12 +185,22 @@
                         {{ __('A payment is awaiting recipient verification.') }}
                     </div>
                 @elseif($grant->outstanding_minor > 0)
+                    @php
+                        $previousPayment = $grant->resubmissions->first();
+                    @endphp
                     <details class="border-t border-gray-200 pt-4 dark:border-gray-700">
                         <summary class="cursor-pointer font-medium">
                             {{ __('Submit payment proof') }}
                         </summary>
 
+                        @if($previousPayment)
+                            <p class="mt-3 text-sm text-gray-600 dark:text-gray-400">
+                                {{ __('Submit corrected proof for an existing transfer. Do not transfer again simply because proof was rejected.') }}
+                            </p>
+                        @endif
+
                         <form method="POST"
+                              data-payment-correction
                               enctype="multipart/form-data"
                               action="{{ route('academy.payer.submit') }}"
                               class="mt-4 space-y-4">
@@ -175,14 +218,18 @@
                                 <label class="block text-sm">
                                     {{ __('Payment submission type') }}
 
-                                    <select name="previous_submission_id"
+                                    <select name="previous_submission_id" required
                                             class="mt-1 w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-950">
-                                        <option value="">
-                                            {{ __('New payment') }}
+                                        <option value="" disabled selected>
+                                            {{ __('Select rejected payment') }}
                                         </option>
 
                                         @foreach($grant->resubmissions as $previous)
-                                            <option value="{{ $previous->id }}">
+                                            <option value="{{ $previous->id }}"
+                                                    data-reference="{{ $previous->transfer_reference }}"
+                                                    data-amount="{{ isset($previous->amount_minor) ? number_format($previous->amount_minor / 100, 2, '.', '') : '' }}"
+                                                    data-date="{{ isset($previous->transferred_on) ? substr((string) $previous->transferred_on, 0, 10) : '' }}"
+                                                    data-issue="{{ $previous->issue_code ?? '' }}">
                                                 {{ __('Resubmit') }}
                                                 #{{ $previous->id }}
                                                 · {{ $previous->transfer_reference }}
@@ -291,7 +338,7 @@
                         </p>
 
                         <p class="text-sm capitalize">
-                            {{ __($payment->status) }}
+                            {{ __(['pending' => 'Pending', 'confirmed' => 'Approved', 'disputed' => 'Rejected'][$payment->status] ?? $payment->status) }}
                         </p>
                     </div>
                 </div>
@@ -323,7 +370,14 @@
 
                 @if($payment->issue_code)
                     <p class="text-sm text-red-600">
-                        {{ __(str_replace('_', ' ', $payment->issue_code)) }}
+                        {{ __(['not_received' => 'Payment not received', 'wrong_amount' => 'Incorrect amount', 'wrong_account' => 'Incorrect bank account', 'wrong_proof' => 'Incorrect payment proof', 'other' => 'Other'][$payment->issue_code] ?? $payment->issue_code) }}
+                    </p>
+                @endif
+
+
+                @if($payment->status === 'disputed')
+                    <p class="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                        {{ __('Check the rejection reason before taking further action. Do not transfer again simply because your payment proof was rejected.') }}
                     </p>
                 @endif
 
@@ -354,5 +408,49 @@
         {{ __('A submitted receipt does not mean the payment has been confirmed.') }}
     </p>
 </main>
+<script>
+document.querySelectorAll('form[data-payment-correction]').forEach(function (form) {
+    const previous = form.querySelector('[name="previous_submission_id"]');
+
+    if (!previous) {
+        return;
+    }
+
+    const amount = form.querySelector('[name="amount"]');
+    const date = form.querySelector('[name="transferred_on"]');
+    const reference = form.querySelector('[name="transfer_reference"]');
+
+    const update = function () {
+        const option = previous.options[previous.selectedIndex];
+
+        if (!option || !option.value) {
+            return;
+        }
+
+        const correction = option.dataset.issue === 'wrong_proof';
+
+        if (option.dataset.amount) {
+            amount.value = option.dataset.amount;
+        }
+
+        if (option.dataset.date) {
+            date.value = option.dataset.date;
+        }
+
+        reference.value = option.dataset.reference || '';
+
+        amount.readOnly = correction && Boolean(option.dataset.amount);
+        date.readOnly = correction && Boolean(option.dataset.date);
+        reference.readOnly = correction;
+    };
+
+    previous.addEventListener('change', update);
+
+    if (previous.options.length === 2) {
+        previous.selectedIndex = 1;
+        update();
+    }
+});
+</script>
 </body>
 </html>

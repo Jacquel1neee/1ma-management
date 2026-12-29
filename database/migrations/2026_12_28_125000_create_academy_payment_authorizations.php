@@ -35,7 +35,7 @@ return new class extends Migration
 
             $table->foreign(
                 ['organization_id', 'invoice_id'],
-                'apa_invoice_fk'
+                'm125000_apa_invoice_fk'
             )->references(['organization_id', 'id'])
                 ->on('academy_invoices')
                 ->restrictOnDelete();

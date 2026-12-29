@@ -21,7 +21,7 @@
 </form>
 
 <section class="dashboard-panel panel">
-    <h2>Approved unpaid salary</h2>
+    <h2>Approved salary awaiting obligation</h2>
 
     @forelse ($unpaid as $item)
         <article class="dashboard-panel panel">
@@ -60,27 +60,8 @@
                            value="{{ $month }}">
 
                     <div class="form-actions">
-                        <label>
-                            Actual payment date
-                            <input type="date"
-                                   name="paid_on"
-                                   required>
-                        </label>
-
-                        <label>
-                            Payment reference
-                            <input name="payment_reference"
-                                   maxlength="120"
-                                   required>
-                        </label>
-
-                        <label>
-                            <input type="checkbox" required>
-                            I confirm this payment has already been made.
-                        </label>
-
                         <button type="submit">
-                            Record payment
+                            Generate salary obligation
                         </button>
                     </div>
                 </form>
@@ -91,13 +72,13 @@
     @endforelse
 
     <p class="muted">
-        Recording payment does not transfer money.
-        The amount is calculated from approved, unpaid classes.
+        Generating an obligation does not record a payment.
+        Payment is recorded only after the recipient confirms receipt.
     </p>
 </section>
 
 <section class="dashboard-panel panel">
-    <h2>Payment history</h2>
+    <h2>Historical payroll settlements</h2>
 
     @forelse ($history as $item)
         <article class="dashboard-panel panel">
@@ -123,6 +104,75 @@
     @endforelse
 
     {{ $history->links() }}
+</section>
+
+
+<section class="panel">
+    <h2>Generated salary obligations</h2>
+    @if ($payrollObligations['ready'])
+        <p>
+            <a href="{{ route('academy.operations.outgoing.index') }}">
+                Open Outgoing Payments
+            </a>
+        </p>
+    @endif
+
+
+    <p>
+        Salary is counted as paid only after the recipient
+        confirms actual receipt.
+    </p>
+
+    @if (!$payrollObligations['ready'])
+        <p>Salary payment workspace is not yet activated.</p>
+    @else
+        <div class="overflow-x-auto">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Obligation</th>
+                        <th>Recipient</th>
+                        <th>Total</th>
+                        <th>Confirmed</th>
+                        <th>Outstanding</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse ($payrollObligations['items'] as $obligation)
+                        <tr>
+                            <td>
+                                {{ $obligation->obligation_number }}
+                                <small>{{ $obligation->issued_on }}</small>
+                            </td>
+                            <td>{{ $obligation->recipient_name }}</td>
+                            <td>
+                                {{ $obligation->currency }}
+                                {{ number_format($obligation->total_minor / 100, 2) }}
+                            </td>
+                            <td>
+                                {{ $obligation->currency }}
+                                {{ number_format($obligation->confirmed_minor / 100, 2) }}
+                            </td>
+                            <td>
+                                {{ $obligation->currency }}
+                                {{ number_format($obligation->outstanding_minor / 100, 2) }}
+                            </td>
+                            <td>{{ $obligation->display_status }}</td>
+                        </tr>
+                    @empty
+                        <tr>
+                            <td colspan="6">
+                                No salary obligations for this month.
+                            </td>
+                        </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+
+        {{ $payrollObligations['items']->links() }}
+    @endif
 </section>
 
 @endsection

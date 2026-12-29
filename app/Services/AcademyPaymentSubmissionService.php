@@ -256,6 +256,66 @@ class AcademyPaymentSubmissionService
                         );
                     }
 
+                    // Resolve every unresolved dispute for this invoice.
+                    // Do not permit a different payer or a fresh submission
+                    // to bypass an existing disputed transfer.
+
+                    $unresolved = (clone $submissions)
+                        ->where('status', 'disputed')
+                        ->whereNotExists(function ($query) {
+                            $query->selectRaw('1')
+                                ->from(
+                                    'academy_payment_submissions as replacement'
+                                )->whereColumn(
+                                    'replacement.organization_id',
+                                    'academy_payment_submissions.organization_id'
+                                )->whereColumn(
+                                    'replacement.invoice_id',
+                                    'academy_payment_submissions.invoice_id'
+                                )->whereColumn(
+                                    'replacement.previous_submission_id',
+                                    'academy_payment_submissions.id'
+                                );
+                        })->lockForUpdate()->get();
+
+                    if ($unresolved->isNotEmpty()) {
+                        if (
+                            $unresolved->count() !== 1
+                            || $previousSubmissionId === null
+                            || (int) $unresolved->first()->id !== $previousSubmissionId
+                        ) {
+                            throw new DomainException(
+                                'Resolve the existing disputed payment first.'
+                            );
+                        }
+
+                        $dispute = $unresolved->first();
+
+                        if (
+                            $dispute->actual_received_minor === null
+                            || (int) $dispute->actual_received_minor !== 0
+                        ) {
+                            throw new DomainException(
+                                'Reconcile the actual receipt before resubmission.'
+                            );
+                        }
+
+                        if (! in_array(
+                            $dispute->issue_code,
+                            ['not_received', 'wrong_proof'],
+                            true
+                        )) {
+                            throw new DomainException(
+                                'This payment issue requires further reconciliation.'
+                            );
+                        }
+
+                        abort_unless(
+                            (int) $dispute->submitted_by === (int) $payer->id,
+                            403
+                        );
+                    }
+
                     $previous = null;
 
                     if ($previousSubmissionId !== null) {
@@ -267,6 +327,19 @@ class AcademyPaymentSubmissionService
                             ->first();
 
                         abort_unless($previous, 403);
+
+                        if ($previous->issue_code === 'wrong_proof') {
+                            if (
+                                (int) $previous->amount_minor !== $amount
+                                || (string) $previous->transferred_on !== $transferredOn
+                                || (int) $previous->receiving_bank_account_id !== (int) $bank->id
+                                || (int) $previous->recipient_user_id !== (int) $grant->recipient_user_id
+                            ) {
+                                throw new DomainException(
+                                    'A proof correction must preserve the original transfer details.'
+                                );
+                            }
+                        }
 
                         if (
                             (clone $submissions)
@@ -288,6 +361,43 @@ class AcademyPaymentSubmissionService
                         throw new DomainException(
                             'This transfer reference was already submitted.'
                         );
+                    }
+
+                    $retryGrant = null;
+
+                    if ($previous && $previous->issue_code === 'not_received') {
+                        // Optional legacy retry authorization.
+                        // A rejected proof may be resubmitted without
+                        // requesting a separate authorization.
+                        app(AcademyRetryReservationGuard::class)
+                            ->assertNoUnresolvedLocked(
+                                'incoming',
+                                $organizationId,
+                                (int) $previous->id
+                            );
+
+                        $legacyRetryExists = DB::table(
+                            'academy_incoming_retry_authorizations'
+                        )
+                            ->where('organization_id', $organizationId)
+                            ->where('submission_id', (int) $previous->id)
+                            ->exists();
+
+                        if ($legacyRetryExists) {
+                            $retryGrant = app(
+                                AcademyPaymentRetryLifecycle::class
+                            )->requireActiveLocked(
+                                'incoming',
+                                $organizationId,
+                                (int) $previous->id,
+                                (int) $payer->id,
+                                (int) $grant->recipient_user_id,
+                                $invoice->currency,
+                                $amount
+
+                            );
+                        }
+
                     }
 
                     $stored = $this->storage->store(
@@ -319,6 +429,17 @@ class AcademyPaymentSubmissionService
                         ],
                     ])->saveOrFail();
 
+                    if ($retryGrant !== null) {
+                        app(AcademyPaymentRetryLifecycle::class)
+                            ->consumeLocked(
+                                'incoming',
+                                $organizationId,
+                                (int) $previous->id,
+                                (int) $retryGrant->id,
+                                (int) $submission->id
+                            );
+                    }
+
                     $event = new AcademyPaymentReceiptEvent;
 
                     $event->forceFill([
@@ -333,6 +454,15 @@ class AcademyPaymentSubmissionService
                         'occurred_at_utc' => CarbonImmutable::now('UTC'),
                     ])->saveOrFail();
 
+                    app(AcademyPaymentNotificationService::class)
+                        ->record(
+                            'incoming',
+                            $organizationId,
+                            (int) $submission->id,
+                            (int) $event->id,
+                            $event->event_type
+                        );
+
                     return (int) $submission->id;
                 },
                 1
@@ -340,6 +470,17 @@ class AcademyPaymentSubmissionService
         } catch (Throwable $exception) {
             if ($stored !== null) {
                 try {
+
+                    if (
+                        DB::transactionLevel() !== 0
+                        || DB::table('academy_payment_submissions')
+                            ->where('organization_id', $organizationId)
+                            ->where('proof_path', $stored['proof_path'])
+                            ->exists()
+                    ) {
+                        throw $exception;
+                    }
+
                     $this->storage->discardUncommitted(
                         $organizationId,
                         $stored['proof_path']
