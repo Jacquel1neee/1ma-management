@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class ManagementNavigationService
 {
@@ -344,6 +345,61 @@ class ManagementNavigationService
                     }
                 } else {
                     $available = false;
+                }
+            }
+
+            if (
+                ($item['permission'] ?? null) === 'store.manage-products'
+                && $enabled
+            ) {
+                $visible = false;
+                $available = false;
+
+                if (
+                    config('equipment.management_enabled', false)
+                    && config('equipment.finance_enabled', false)
+                    && config('equipment.preorders_enabled', false)
+                    && config('organization.authorization_enabled', false)
+                    && $request->attributes->get('active_role') === 'owner'
+                    && $request->hasSession()
+                    && $request->user()
+                    && ! $request->session()->exists(config('platform.session_key'))
+                    && Schema::hasTable('academy_equipment_preorders')
+                    && Schema::hasTable('academy_equipment_preorder_items')
+                    && Schema::hasTable('academy_invoices')
+                    && Schema::hasTable('academy_payment_authorizations')
+                    && Schema::hasTable('academy_payment_submissions')
+                    && Schema::hasTable('academy_payment_allocations')
+                    && Schema::hasTable('academy_payment_receipt_events')
+                    && Schema::hasTable('academy_notifications')
+                ) {
+                    $equipmentOrg = $request->attributes->get('organization_id');
+
+                    if (is_int($equipmentOrg) && $equipmentOrg > 0) {
+                        try {
+                            app(AcademyEquipmentAuthorization::class)
+                                ->authorize(
+                                    $request,
+                                    $equipmentOrg,
+                                    'store.manage-orders',
+                                    true
+                                );
+
+                            $route = 'academy.equipment.index';
+                            $patterns = ['academy.equipment.*'];
+                            $available = Route::has($route);
+                            $visible = $available;
+                            $item['label'] = 'Equipment';
+                            $item['zh'] = '装备管理';
+                        } catch (HttpExceptionInterface $e) {
+                            if (! in_array($e->getStatusCode(), [403, 404, 503], true)) {
+                                throw $e;
+                            }
+
+                            $visible = false;
+                            $available = false;
+                        }
+                    }
                 }
             }
 

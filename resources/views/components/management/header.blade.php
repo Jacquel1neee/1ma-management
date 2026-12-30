@@ -56,6 +56,77 @@
 
     <div class="header-actions">
 
+        <style>
+            .management-header .admin-view-site {
+                display:inline-flex;
+                justify-content:center;
+                align-items:center;
+                gap:8px;
+                min-height:42px;
+                padding:0 15px;
+                border:1px solid var(--border,#8884);
+                border-radius:11px;
+                text-decoration:none;
+                color:inherit;
+                font-size:13px;
+                font-weight:600;
+                white-space:nowrap;
+                flex-shrink:0;
+            }
+
+            .management-header .admin-view-site:hover {
+                color:var(--brand,#d7192c);
+                border-color:var(--brand,#d7192c);
+            }
+
+            .management-header .admin-view-site:focus-visible {
+                outline:3px solid var(--brand,#d7192c);
+                outline-offset:3px;
+            }
+
+            @media(max-width:850px) {
+                .management-header .admin-view-site {
+                    width:38px;
+                    min-height:38px;
+                    padding:0;
+                }
+
+                .management-header .admin-view-site span {
+                    display:none;
+                }
+            }
+        </style>
+
+        <a href="{{ url('/') }}"
+           class="admin-view-site"
+           data-ui="admin-view-site"
+           target="_blank"
+           rel="noopener noreferrer"
+           title="View Site"
+           aria-label="View Site">
+
+            <svg width="18"
+                 height="18"
+                 viewBox="0 0 24 24"
+                 fill="none"
+                 stroke="currentColor"
+                 stroke-width="1.8"
+                 stroke-linecap="round"
+                 stroke-linejoin="round"
+                 aria-hidden="true">
+
+                <path d="M14 3h7v7M21 3L10 14"/>
+                <path d="M10 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-5"/>
+
+            </svg>
+
+            <span data-en="View Site" data-zh="查看官网">
+                View Site
+            </span>
+
+        </a>
+
+
         <x-shared.language-selector variant="header-icon-button" />
 
         <button type="button"

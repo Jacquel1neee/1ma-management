@@ -304,3 +304,5 @@ Route::middleware(['auth'])->group(function () {
 require __DIR__.'/academy-grading.php';
 
 require __DIR__.'/academy-competitions.php';
+
+require __DIR__.'/academy-equipment.php';

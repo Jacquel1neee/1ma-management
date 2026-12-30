@@ -51,21 +51,28 @@ class OrganizationStaffCreationTest extends TestCase
             ->where('slug', config('organization.default_slug'))
             ->firstOrFail();
 
-        $this->external = new Organization;
+        $singleOrganization = $this->name() ===
+            'test_legacy_sync_is_locked_even_with_one_organization';
 
-        $this->external->forceFill([
-            'name' => 'External Academy',
-            'slug' => 'external-academy',
-            'student_code_prefix' => 'EXT',
-            'is_active' => true,
-        ])->saveOrFail();
+        if (! $singleOrganization) {
+            $this->external = new Organization;
+
+            $this->external->forceFill([
+                'name' => 'External Academy',
+                'slug' => 'external-academy',
+                'student_code_prefix' => 'EXT',
+                'is_active' => true,
+            ])->saveOrFail();
+        }
 
         $this->admin = User::factory()->create();
         $this->coach = User::factory()->create();
 
         $this->assign($this->admin, $this->local, 'admin');
         $this->assign($this->coach, $this->local, 'coach');
-        $this->assign($this->coach, $this->external, 'coach');
+        if (! $singleOrganization) {
+            $this->assign($this->coach, $this->external, 'coach');
+        }
 
         Route::middleware(['web', 'auth'])
             ->post('/_test/organization-staff-create',
@@ -433,8 +440,19 @@ class OrganizationStaffCreationTest extends TestCase
 
     public function test_legacy_sync_is_locked_even_with_one_organization(): void
     {
-        $this->external->memberships()->delete();
-        $this->external->delete();
+        $this->assertSame(1, Organization::query()->count());
+        $this->assertSame(
+            $this->local->getKey(),
+            Organization::query()->sole()->getKey()
+        );
+
+        $this->assertTrue(
+            config('organization.authorization_enabled')
+        );
+
+        $this->assertFalse(
+            config('organization.switching_enabled')
+        );
 
         $this->expectException(LogicException::class);
 

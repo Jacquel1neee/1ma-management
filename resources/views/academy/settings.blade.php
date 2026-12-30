@@ -211,6 +211,23 @@
                       data-zh="道馆资料">Academy Profile</span>
             </a>
 
+
+            @php
+                $studentPrefixService = app(
+                    \App\Services\AcademyStudentPrefixService::class
+                );
+
+                $studentPrefixReady = $studentPrefixService->ready();
+            @endphp
+
+            @if($studentPrefixReady)
+                <a href="#student-id">
+                    <x-management.icon name="users" />
+                    <span data-en="Student ID"
+                          data-zh="学生编号">Student ID</span>
+                </a>
+            @endif
+
             <a href="#academy-branding">
                 <x-management.icon name="settings" />
                 <span data-en="Branding & Contact"
@@ -338,6 +355,13 @@
             </button>
         </form>
     </section>
+
+
+    @if($studentPrefixReady)
+        @include('academy.student-prefix', [
+            'prefixHistory' => $studentPrefixService->history(request()),
+        ])
+    @endif
 
     <section id="academy-branding" class="dashboard-panel panel settings-card">
         <h2 class="mb-4 text-lg font-semibold">
@@ -471,4 +495,264 @@
         </div>
     </div>
 </div>
+
+<style id="ui-settings-switcher">
+
+.ui-settings .settings-menu {
+    padding: 12px;
+    border-radius: 18px;
+}
+
+.ui-settings .settings-menu a {
+    position: relative;
+    min-height: 46px;
+    line-height: 1.4;
+    border: 1px solid transparent;
+}
+
+.ui-settings .settings-menu a[aria-current="location"] {
+    color: var(--brand);
+    font-weight: 650;
+    background: color-mix(
+        in srgb, var(--brand) 10%, transparent
+    );
+    border-color: color-mix(
+        in srgb, var(--brand) 20%, transparent
+    );
+}
+
+.ui-settings .settings-card[hidden] {
+    display: none !important;
+}
+
+.ui-settings .settings-card {
+    box-shadow: none;
+    border-color: var(--border);
+    min-width: 0;
+}
+
+.ui-settings .settings-card:target {
+    border-color: var(--border);
+}
+
+.ui-settings .settings-heading {
+    margin-bottom: 24px;
+}
+
+.ui-settings .settings-heading h1 {
+    letter-spacing: -.8px;
+}
+
+.ui-settings .settings-main {
+    align-content: start;
+}
+
+.ui-settings .settings-card input,
+.ui-settings .settings-card select {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.ui-settings .settings-card label.block {
+    font-weight: 500;
+}
+
+.ui-settings .settings-card button {
+    transition: opacity .15s ease;
+}
+
+.ui-settings .settings-card button:hover {
+    opacity: .91;
+}
+
+.ui-settings .settings-menu-title {
+    letter-spacing: 1.1px;
+    font-size: 10px;
+}
+
+.ui-settings .settings-card h2 {
+    font-size: 21px;
+    letter-spacing: -.35px;
+}
+
+.ui-settings .settings-card h2:focus {
+    outline: none;
+}
+
+@media(min-width: 901px) {
+
+    .ui-settings .settings-layout {
+        grid-template-columns: 245px minmax(0, 1fr);
+        gap: 26px;
+    }
+
+    .ui-settings .settings-card {
+        padding: 30px;
+    }
+
+    .ui-settings .settings-card form {
+        max-width: 760px;
+    }
+}
+
+@media(max-width: 900px) {
+
+    .ui-settings .settings-menu {
+        grid-template-columns: repeat(
+            2, minmax(0, 1fr)
+        );
+        gap: 6px;
+    }
+
+    .ui-settings .settings-menu-title {
+        margin-top: 9px;
+        margin-bottom: 1px;
+    }
+
+    .ui-settings .settings-menu a {
+        padding: 11px 9px;
+        font-size: 13px;
+    }
+
+    .ui-settings .settings-card {
+        padding: 19px;
+    }
+
+    .ui-settings .settings-card h2 {
+        font-size: 18px;
+    }
+
+    .ui-settings .settings-layout {
+        gap: 16px;
+    }
+}
+
+@media(max-width: 360px) {
+    .ui-settings .settings-menu {
+        grid-template-columns: 1fr;
+    }
+}
+</style>
+
+<script>
+(() => {
+
+    const root = document.querySelector(
+        '[data-ui="academy-settings"]'
+    );
+
+    if (!root) {
+        return;
+    }
+
+    const sections = Array.from(
+        root.querySelectorAll(
+            '.settings-main > .settings-card[id]'
+        )
+    );
+
+    const links = Array.from(
+        root.querySelectorAll(
+            '.settings-menu a[href^="#"]'
+        )
+    );
+
+    if (sections.length < 3 || sections.length !== links.length) {
+        return;
+    }
+
+    const allowed = new Set(
+        sections.map(section => section.id)
+    );
+
+    const showAllForErrors = Boolean(
+        root.querySelector('[role="alert"]')
+    );
+
+    function activate(id, focus = false) {
+
+        if (!allowed.has(id)) {
+            id = sections[0].id;
+        }
+
+        sections.forEach(section => {
+            section.hidden = section.id !== id;
+        });
+
+        links.forEach(link => {
+
+            if (link.getAttribute('href') === '#' + id) {
+                link.setAttribute(
+                    'aria-current',
+                    'location'
+                );
+            } else {
+                link.removeAttribute('aria-current');
+            }
+        });
+
+        if (focus) {
+            const section = document.getElementById(id);
+
+            const heading = section.querySelector('h2');
+
+            if (heading) {
+                heading.setAttribute('tabindex', '-1');
+                heading.focus({preventScroll: true});
+            }
+
+            if (window.innerWidth <= 900) {
+                section.scrollIntoView({
+                    block: 'start',
+                    behavior: 'auto'
+                });
+            }
+        }
+    }
+
+    links.forEach(link => {
+
+        link.addEventListener('click', event => {
+
+            if (
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey ||
+                event.altKey
+            ) {
+                return;
+            }
+
+            const id = link.getAttribute('href').slice(1);
+
+            if (!allowed.has(id)) {
+                return;
+            }
+
+            event.preventDefault();
+
+            if (location.hash !== '#' + id) {
+                history.pushState(null, '', '#' + id);
+            }
+
+            activate(id, true);
+        });
+    });
+
+    window.addEventListener('popstate', () => {
+        activate(location.hash.slice(1));
+    });
+
+    window.addEventListener('hashchange', () => {
+        activate(location.hash.slice(1));
+    });
+
+    if (!showAllForErrors) {
+        activate(location.hash.slice(1));
+    }
+
+})();
+</script>
+
+
 @endsection

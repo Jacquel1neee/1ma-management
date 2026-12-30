@@ -77,6 +77,7 @@ class AcademyPaymentPayerAuthorization
                 app(AcademyGradingParentPortal::class)->checkInvoice($organizationId, $invoiceId, $payer, false);
                 app(AcademyCompetitionParentPortal::class)->checkInvoice($organizationId, $invoiceId, $payer, false);
                 app(AcademyCompetitionTeamFinance::class)->checkInvoice($organizationId, $invoiceId, $payer, false);
+                app(AcademyEquipmentFinance::class)->checkInvoice($organizationId, $invoiceId, $payer, false);
 
                 $bank = ReceivingBankAccount::query()
                     ->where('organization_id', $organizationId)
@@ -235,6 +236,7 @@ class AcademyPaymentPayerAuthorization
         app(AcademyGradingParentPortal::class)->checkInvoice($organizationId, (int) $grant->invoice_id, $fresh, true);
         app(AcademyCompetitionParentPortal::class)->checkInvoice($organizationId, (int) $grant->invoice_id, $fresh, true);
         app(AcademyCompetitionTeamFinance::class)->checkInvoice($organizationId, (int) $grant->invoice_id, $fresh, true);
+        app(AcademyEquipmentFinance::class)->checkInvoice($organizationId, (int) $grant->invoice_id, $fresh, true);
 
         return $grant;
     }

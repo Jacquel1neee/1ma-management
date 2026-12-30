@@ -120,6 +120,82 @@
 
     </section>
 
+    @if(
+        $uiRole === 'owner'
+        && $uiNavigation->has('academy.equipment.index')
+        && \Illuminate\Support\Facades\Route::has('academy.equipment.catalog')
+        && app(\App\Services\OrganizationAuthorization::class)->allows(
+            request()->user(),
+            request()->session(),
+            'store.manage-products'
+        )
+    )
+        <section class="dashboard-section"
+                 data-ui="equipment-owner-entry">
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:15px">
+                <h2 style="font-size:20px;font-weight:700;margin:0"
+                    data-en="Equipment"
+                    data-zh="装备管理">
+                    Equipment
+                </h2>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px">
+
+                <a class="dashboard-quick-action"
+                   href="{{ route('academy.equipment.catalog') }}"
+                   data-ui="equipment-catalog-shortcut">
+
+                    <div class="quick-action-icon">
+                        <x-management.icon name="store" />
+                    </div>
+
+                    <span data-en="Product catalog"
+                          data-zh="商品管理">
+                        Product catalog
+                    </span>
+
+                    <x-management.icon name="arrow-right" />
+                </a>
+
+                <a class="dashboard-quick-action"
+                   href="{{ route('academy.equipment.index') }}"
+                   data-ui="equipment-orders-shortcut">
+
+                    <div class="quick-action-icon">
+                        <x-management.icon name="store" />
+                    </div>
+
+                    <span data-en="Equipment orders"
+                          data-zh="装备订单">
+                        Equipment orders
+                    </span>
+
+                    <x-management.icon name="arrow-right" />
+                </a>
+
+                <a class="dashboard-quick-action"
+                   href="{{ route('academy.equipment.index',['status'=>'paid']) }}"
+                   data-ui="equipment-purchase-shortcut">
+
+                    <div class="quick-action-icon">
+                        <x-management.icon name="store" />
+                    </div>
+
+                    <span data-en="Purchase list"
+                          data-zh="代购清单">
+                        Purchase list
+                    </span>
+
+                    <x-management.icon name="arrow-right" />
+                </a>
+
+            </div>
+        </section>
+    @endif
+
+
     <section class="dashboard-section">
 
         <h2 data-en="Overview" data-zh="数据总览">
@@ -223,7 +299,7 @@
             Quick Actions
         </h2>
 
-        <div class="dashboard-action-grid">
+        <div class="dashboard-action-grid" id="ui-primary-actions">
 
             @can('attendance.create')
                 <x-management.quick-action
@@ -354,7 +430,232 @@
 
         </div>
 
-    </section>
+
+        <details class="ui-more-actions"
+                 id="ui-more-actions"
+                 hidden>
+
+            <summary>
+                <span class="ui-more-label"
+                      data-en="More Actions"
+                      data-zh="更多操作">More Actions</span>
+
+                <span class="ui-more-count"
+                      id="ui-more-count"></span>
+
+                <span class="ui-more-arrow"
+                      aria-hidden="true">⌄</span>
+            </summary>
+
+            <div class="dashboard-action-grid"
+                 id="ui-secondary-actions">
+            </div>
+
+        </details>
+
+        <style>
+            .dashboard-page .dashboard-section {
+                margin-bottom: 26px;
+            }
+
+            .dashboard-page .dashboard-action-grid {
+                grid-template-columns: repeat(
+                    3, minmax(0, 1fr)
+                );
+                gap: 12px;
+            }
+
+            .dashboard-page .dashboard-quick-action {
+                min-height: 76px;
+                padding: 15px;
+                border-radius: 16px;
+                transition:
+                    transform .16s ease,
+                    border-color .16s ease,
+                    background .16s ease;
+            }
+
+            .dashboard-page a.dashboard-quick-action:hover {
+                transform: translateY(-2px);
+                border-color: var(--brand);
+            }
+
+            .dashboard-page .quick-action-icon {
+                width: 42px;
+                height: 42px;
+                flex-shrink: 0;
+                border-radius: 12px;
+            }
+
+            .dashboard-page .dashboard-quick-action > span {
+                font-size: 14px;
+                font-weight: 600;
+                overflow-wrap: anywhere;
+            }
+
+            .dashboard-page .ui-more-actions {
+                margin-top: 13px;
+                border-radius: 15px;
+                border: 1px solid var(--border);
+                background: var(--surface);
+            }
+
+            .dashboard-page .ui-more-actions[hidden] {
+                display: none !important;
+            }
+
+            .dashboard-page .ui-more-actions summary {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                padding: 16px 19px;
+                list-style: none;
+                cursor: pointer;
+                font-size: 14px;
+                font-weight: 600;
+                border-radius: 15px;
+            }
+
+            .ui-more-actions summary::-webkit-details-marker {
+                display: none;
+            }
+
+            .dashboard-page .ui-more-count {
+                padding: 3px 9px;
+                border-radius: 100px;
+                font-size: 12px;
+                color: var(--brand);
+                background: color-mix(
+                    in srgb, var(--brand) 10%, transparent
+                );
+            }
+
+            .dashboard-page .ui-more-arrow {
+                margin-left: auto;
+                font-size: 19px;
+                transition: transform .18s ease;
+            }
+
+            .dashboard-page .ui-more-actions[open] .ui-more-arrow {
+                transform: rotate(180deg);
+            }
+
+            .dashboard-page #ui-secondary-actions {
+                padding: 0 15px 15px;
+            }
+
+            @media(max-width: 1100px) {
+                .dashboard-page .dashboard-action-grid {
+                    grid-template-columns: repeat(
+                        2, minmax(0, 1fr)
+                    );
+                }
+            }
+
+            @media(max-width: 580px) {
+                .dashboard-page .dashboard-action-grid {
+                    grid-template-columns: repeat(
+                        2, minmax(0, 1fr)
+                    );
+                    gap: 10px;
+                }
+
+                .dashboard-page .dashboard-quick-action {
+                    min-height: 102px;
+                    padding: 13px;
+                    align-items: flex-start;
+                    flex-direction: column;
+                    gap: 10px;
+                }
+
+                .dashboard-page .dashboard-quick-action > span {
+                    font-size: 13px;
+                }
+
+                .dashboard-page .dashboard-quick-action
+                > .management-icon:last-child {
+                    display: none;
+                }
+
+                .dashboard-page .quick-action-icon {
+                    height: 36px;
+                    width: 36px;
+                }
+            }
+
+            @media(max-width: 340px) {
+                .dashboard-page .dashboard-action-grid {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            @media(prefers-reduced-motion: reduce) {
+                .dashboard-page .dashboard-quick-action {
+                    transition: none;
+                }
+            }
+        </style>
+
+        <script>
+        (() => {
+            const primary = document.getElementById(
+                'ui-primary-actions'
+            );
+
+            const secondary = document.getElementById(
+                'ui-secondary-actions'
+            );
+
+            const more = document.getElementById(
+                'ui-more-actions'
+            );
+
+            const count = document.getElementById(
+                'ui-more-count'
+            );
+
+            if (!primary || !secondary || !more || !count) {
+                return;
+            }
+
+            const actions = Array.from(
+                primary.querySelectorAll(
+                    ':scope > .dashboard-quick-action'
+                )
+            );
+
+            if (actions.length <= 6) {
+                return;
+            }
+
+            const available = actions.filter(
+                action => action.matches('a[href]')
+            );
+
+            const unavailable = actions.filter(
+                action => !action.matches('a[href]')
+            );
+
+            const others = [
+                ...available.slice(6),
+                ...unavailable
+            ];
+
+            if (!others.length) {
+                return;
+            }
+
+            others.forEach(action => {
+                secondary.appendChild(action);
+            });
+
+            count.textContent = String(others.length);
+
+            more.hidden = false;
+        })();
+        </script>
+
+</section>
 
     <div class="dashboard-detail-grid">
 

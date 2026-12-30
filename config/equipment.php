@@ -1,6 +1,31 @@
 <?php
 
 return [
+
+    'preorders_enabled' => env('APP_ENV') === 'local'
+        && (bool) env('LOCAL_EQUIPMENT_PREORDERS', false),
+
+    'preorder_statuses' => [
+        'pending_payment',
+        'payment_submitted',
+        'paid',
+        'ordered',
+        'ready_for_collection',
+        'collected',
+        'cancelled',
+    ],
+
+    'enquiries_enabled' => env('APP_ENV') === 'local'
+        && (bool) env('LOCAL_EQUIPMENT_ENQUIRIES', false),
+
+    'enquiry_statuses' => [
+        'submitted',
+        'quoted',
+        'accepted',
+        'declined',
+        'cancelled',
+    ],
+
     'management_enabled' => env('APP_ENV') === 'local'
         && (bool) env('LOCAL_EQUIPMENT_MANAGEMENT', false),
 

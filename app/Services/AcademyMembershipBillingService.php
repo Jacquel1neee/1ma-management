@@ -104,7 +104,8 @@ class AcademyMembershipBillingService
                 $organizationId
             )->where('membership_id', $membershipId)->where('billing_key', 'not like', 'grading:%')
                 ->where('billing_key', 'not like', 'competition:%')
-                ->where('billing_key', 'not like', 'team-fee:%')->exists();
+                ->where('billing_key', 'not like', 'team-fee:%')
+                ->where('billing_key', 'not like', 'equipment:%')->exists();
 
             $monthly = $first && $period['bonus']
                 ? 0

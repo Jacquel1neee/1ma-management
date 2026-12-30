@@ -416,6 +416,14 @@ class AcademyPaymentReceiptService
                     organizationId: $organizationId
                 );
 
+                app(AcademyEquipmentFinance::class)->receiptConfirmed(
+                    $request,
+                    $organizationId,
+                    (int) $invoice->id,
+                    $submissionId,
+                    $actor
+                );
+
                 return (int) $paymentId;
             }
         );

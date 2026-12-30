@@ -4,118 +4,75 @@
 
 @section('content')
 
-<section class="auth-content">
+@php
+    $portalChoice = request()->query('portal') === 'admin'
+        ? 'admin'
+        : 'member';
+@endphp
 
-    <h1 data-en="Welcome back."
-        data-zh="欢迎回来。">
-        Welcome back.
-    </h1>
+<section class="auth-content" data-ui="portal-login">
 
-    <p class="auth-description"
-       data-en="Sign in to your 1MA Digital account."
-       data-zh="登录你的 1MA Digital 账号。">
-        Sign in to your 1MA Digital account.
-    </p>
+    <div data-ui="portal-welcome"
+         style="margin:0 0 20px;text-align:center">
 
-    @if ($errors->any())
-        <div class="auth-error" role="alert">
-            @foreach ($errors->all() as $error)
-                <p>{{ $error }}</p>
-            @endforeach
-        </div>
+        <strong style="display:block;font-size:21px;font-weight:750;letter-spacing:-.5px"
+                data-en="Welcome back."
+                data-zh="欢迎回来。">
+            Welcome back.
+        </strong>
+
+        <p class="auth-description"
+           style="margin:7px 0 0"
+           data-en="Sign in to your 1MA Digital account."
+           data-zh="登录你的 1MA Digital 账号。">
+            Sign in to your 1MA Digital account.
+        </p>
+
+    </div>
+
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;border-radius:14px;background:var(--background);margin-bottom:24px">
+
+        <a href="{{ route('login',['portal'=>'member']) }}"
+           style="padding:11px 8px;border-radius:10px;text-decoration:none;text-align:center;font-size:13px;font-weight:650;{{ $portalChoice === 'member' ? 'background:var(--surface);color:var(--text);box-shadow:0 2px 8px #0001' : 'color:var(--muted)' }}"
+           @if($portalChoice === 'member') aria-current="page" @endif>
+            Parent &amp; Student
+        </a>
+
+        <a href="{{ route('login',['portal'=>'admin']) }}"
+           style="padding:11px 8px;border-radius:10px;text-decoration:none;text-align:center;font-size:13px;font-weight:650;{{ $portalChoice === 'admin' ? 'background:var(--surface);color:var(--text);box-shadow:0 2px 8px #0001' : 'color:var(--muted)' }}"
+           @if($portalChoice === 'admin') aria-current="page" @endif>
+            Admin
+        </a>
+
+    </div>
+
+    @if($portalChoice === 'admin')
+        <h1 data-en="Admin Portal" data-zh="管理后台">
+            Admin Portal
+        </h1>
+
+
+    @else
+        <h1 style="font-size:25px"
+            data-en="Parent &amp; Student Portal"
+            data-zh="家长与学生中心">
+            Parent &amp; Student Portal
+        </h1>
+
+
     @endif
 
-    <form method="POST"
-          action="{{ route('login.store') }}"
-          class="auth-form">
-
-        @csrf
-
-        <div class="form-group">
-
-            <label for="email"
-                   data-en="Email address"
-                   data-zh="电子邮箱">
-                Email address
-            </label>
-
-            <input
-                id="email"
-                name="email"
-                type="email"
-                value="{{ old('email') }}"
-                placeholder="you@example.com"
-                autocomplete="email"
-                required
-            >
-
-        </div>
-
-        <div class="form-group">
-
-            <label for="password"
-                   data-en="Password"
-                   data-zh="密码">
-                Password
-            </label>
-
-            <div class="password-field">
-
-                <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    placeholder="••••••••"
-                    autocomplete="current-password"
-                    required
-                >
-
-                <button type="button"
-                        id="password-toggle"
-                        class="password-toggle">
-                    Show
-                </button>
-
-            </div>
-
-        </div>
-
-        <label class="remember-me">
-
-            <input type="checkbox"
-                   name="remember"
-                   value="1"
-                   @checked(old('remember'))>
-
-            <span data-en="Remember me"
-                  data-zh="记住我的登录状态">
-                Remember me
-            </span>
-
-        </label>
-
-        <button type="submit"
-                class="primary-button"
-                data-en="Sign in"
-                data-zh="登录">
-            Sign in
-        </button>
-
-    </form>
+    @include('components.portal-login-form')
 
     <div class="auth-divider"></div>
 
-    <p class="auth-coming-soon"
-       data-en="New to One Martial Art?"
-       data-zh="想加入一武館？">
-        New to One Martial Art?
-    </p>
-
-    <p class="auth-description"
-       data-en="Online trial class applications are coming soon."
-       data-zh="线上试课申请功能即将开放。">
-        Online trial class applications are coming soon.
-    </p>
+    <a href="{{ url('/') }}"
+       class="role-switch-back"
+       data-en="← Back to website"
+       data-zh="← 返回官网">
+        ← Back to website
+    </a>
 
 </section>
 

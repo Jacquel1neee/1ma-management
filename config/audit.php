@@ -8,8 +8,54 @@ return [
 
     'modules' => [
 
+        'equipment_preorder' => [
+            'actions' => [
+                'invoice_issued',
+                'payment_cleared',
+                'ordered',
+                'ready_for_collection',
+                'collected',
+                'placed',
+                'cancelled',
+            ],
+            'fields' => [
+                'invoice_id',
+                'preorder_id',
+                'student_id',
+                'status',
+                'currency',
+                'total_quantity',
+                'item_count',
+                'total_minor',
+            ],
+        ],
+
+        'equipment_enquiry' => [
+            'actions' => [
+                'submitted',
+                'quoted',
+                'requote',
+                'accepted',
+                'declined',
+                'cancelled',
+            ],
+            'fields' => [
+                'enquiry_id',
+                'student_id',
+                'variant_id',
+                'quantity',
+                'status',
+                'quote_version',
+                'quoted_unit_minor',
+                'quoted_total_minor',
+                'currency',
+                'quote_valid_until',
+            ],
+        ],
+
         'equipment' => [
             'actions' => [
+                'product_image_updated',
                 'order_reserved',
                 'order_cancelled',
                 'order_stock_reserved',
@@ -390,6 +436,11 @@ return [
                 'whatsapp_number',
                 'address',
             ],
+        ],
+
+        'student_prefix' => [
+            'actions' => ['changed'],
+            'fields' => ['student_code_prefix'],
         ],
 
         'academy_profile' => [

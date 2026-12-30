@@ -1,24 +1,56 @@
-@extends('layouts.auth')
+@extends('layouts.member')
 
-@section('title', 'Member Portal | 1MA Digital')
+@section('title', 'Parent & Student Portal | 1MA Digital')
 
 @section('content')
 
-<section class="auth-content">
+@php
+        $equipmentStoreAvailable = false;
 
-    <h1 data-en="Member Portal"
-        data-zh="会员中心">
-        Member Portal
-    </h1>
+        if (
+            config('equipment.store_enabled', false)
+            && config('equipment.preorders_enabled', false)
+            && config('organization.authorization_enabled', false)
+            && request()->hasSession()
+            && request()->attributes->get('active_role') === 'parent'
+            && auth()->user()
+            && auth()->user()->is_active
+            && ! auth()->user()->must_change_password
+            && ! auth()->user()->isDeveloper()
+            && ! request()->session()->exists(config('platform.session_key'))
+            && \Illuminate\Support\Facades\Route::has('academy.equipment.store')
+            && \Illuminate\Support\Facades\Schema::hasTable('academy_equipment_products')
+            && \Illuminate\Support\Facades\Schema::hasTable('academy_equipment_preorders')
+            && \Illuminate\Support\Facades\Schema::hasTable('academy_equipment_preorder_items')
+            && \Illuminate\Support\Facades\Schema::hasTable('academy_equipment_categories')
+            && \Illuminate\Support\Facades\Schema::hasTable('academy_equipment_variants')
+        ) {
+            $equipmentMembership = app(
+                \App\Services\OrganizationContext::class
+            )->resolve(auth()->user(), request()->session());
 
-    <p class="auth-description">
-        {{ auth()->user()->name }}
-    </p>
+            $equipmentPermissions = app(
+                \App\Services\OrganizationAuthorization::class
+            );
 
-    <div class="auth-divider"></div>
+            $equipmentStoreAvailable =
+                $equipmentMembership
+                && $equipmentMembership->is_active
+                && request()->attributes->get('organization_id')
+                    === (int) $equipmentMembership->organization_id
+                && $equipmentPermissions->role(
+                    auth()->user(), request()->session()
+                ) === 'parent'
+                && $equipmentPermissions->allows(
+                    auth()->user(), request()->session(), 'store.view'
+                )
+                && $equipmentPermissions->allows(
+                    auth()->user(), request()->session(), 'store.purchase'
+                );
+        }
+    @endphp
 
-
-    @php
+@php
         $gradingParentAvailable = false;
 
         if (
@@ -81,8 +113,7 @@
         }
     @endphp
 
-
-    @php
+@php
         $competitionParentAvailable = false;
 
         if (
@@ -123,83 +154,214 @@
         }
     @endphp
 
-    @if ($competitionParentAvailable)
-        <div style="margin:18px 0">
-            <a href="{{ route('academy.competitions.parent') }}"
-               class="primary-button"
-               style="display:flex;align-items:center;justify-content:center;padding:14px;border-radius:12px">
-                Competitions / 比赛报名
-            </a>
-        </div>
-    @endif
+@php
+    $memberCards = [];
 
-    @if ($gradingParentAvailable)
+    if ($equipmentStoreAvailable) {
+        $memberCards[] = [
+            'label' => 'Equipment Store',
+            'zh' => '装备商城',
+            'description' => 'Browse equipment, sizes and prices.',
+            'description_zh' => '浏览装备、尺寸及售价。',
+            'url' => route('academy.equipment.store'),
+            'icon' => 'store',
+            'key' => 'equipment-parent-entry',
+        ];
 
-        <div style="display:grid;gap:12px;margin:22px 0">
+        $memberCards[] = [
+            'label' => 'My equipment orders',
+            'zh' => '我的装备订单',
+            'description' => 'Check purchases and collection status.',
+            'description_zh' => '查看订单与领取进度。',
+            'url' => route('academy.equipment.store').'#my-orders',
+            'icon' => 'orders',
+            'key' => 'member-orders',
+        ];
+    }
 
-            <a href="{{ route('academy.grading.parent') }}"
-                class="primary-button"
-                style="display:flex;align-items:center;
-                justify-content:center;text-decoration:none;
-                min-height:48px;"
-                data-en="Grading &amp; Examination"
-                data-zh="升带考试与报名">
-                Grading &amp; Examination
-            </a>
+    if ($gradingParentAvailable) {
+        $memberCards[] = [
+            'label' => 'Grading & Examination',
+            'zh' => '升带考试与报名',
+            'description' => 'Review examinations and applications.',
+            'description_zh' => '查看考试与报名记录。',
+            'url' => route('academy.grading.parent'),
+            'icon' => 'grading',
+            'key' => 'member-grading',
+        ];
+    }
 
-            @if (
-                \Illuminate\Support\Facades\Route::has(
-                    'academy.payer.index'
-                )
-                && $gradingPermissions->allows(
-                    auth()->user(),
-                    request()->session(),
-                    'payments.submit'
-                )
-            )
-                <a href="{{ route('academy.payer.index') }}"
-                    class="role-switch-back"
-                    data-en="My Payments"
-                    data-zh="我的付款记录">
-                    My Payments
-                </a>
-            @endif
+    if ($competitionParentAvailable) {
+        $memberCards[] = [
+            'label' => 'Competitions',
+            'zh' => '比赛报名',
+            'description' => 'Individual and team competition entries.',
+            'description_zh' => '个人与团体比赛报名。',
+            'url' => route('academy.competitions.parent'),
+            'icon' => 'competition',
+            'key' => 'member-competitions',
+        ];
+    }
 
-        </div>
+    if (
+        $gradingParentAvailable
+        && \Illuminate\Support\Facades\Route::has('academy.payer.index')
+        && $gradingPermissions->allows(
+            auth()->user(),
+            request()->session(),
+            'payments.submit'
+        )
+    ) {
+        $memberCards[] = [
+            'label' => 'My Payments',
+            'zh' => '我的付款',
+            'description' => 'View payment requests and transfer records.',
+            'description_zh' => '查看付款要求与转账记录。',
+            'url' => route('academy.payer.index'),
+            'icon' => 'payment',
+            'key' => 'member-payments',
+        ];
+    }
+@endphp
 
-    @else
+<section data-ui="member-portal-dashboard">
 
-        <p class="auth-description"
-           data-en="Your member portal is coming soon."
-           data-zh="会员中心即将开放。">
-            Your member portal is coming soon.
+    <div class="mp-hero">
+
+        <div class="mp-kicker">MEMBER PORTAL</div>
+
+        <h1>
+            <span data-en="Welcome back,"
+                  data-zh="欢迎回来，">Welcome back,</span>
+            {{ auth()->user()->name }}
+        </h1>
+
+        <p data-en="Your academy activities and services in one place."
+           data-zh="在这里管理您的道馆活动与会员服务。">
+            Your academy activities and services in one place.
         </p>
 
-    @endif
+    </div>
 
+    <h2 class="mp-heading"
+        data-en="Academy services"
+        data-zh="道馆服务">
+        Academy services
+    </h2>
 
+    <div class="mp-grid">
+
+        @forelse($memberCards as $card)
+
+            <a href="{{ $card['url'] }}"
+               class="mp-card"
+               data-ui="{{ $card['key'] }}">
+
+                <div class="mp-card-top">
+
+                    <div class="mp-icon">
+
+                        <svg viewBox="0 0 24 24"
+                             fill="none"
+                             stroke="currentColor"
+                             stroke-width="1.7"
+                             stroke-linecap="round"
+                             stroke-linejoin="round"
+                             aria-hidden="true">
+
+                            @switch($card['icon'])
+
+                                @case('store')
+                                    <path d="M4 8h16l1 13H3L4 8Z"/>
+                                    <path d="M8 10V6a4 4 0 0 1 8 0v4"/>
+                                    @break
+
+                                @case('orders')
+                                    <path d="M3 6l9-4 9 4v12l-9 4-9-4Z"/>
+                                    <path d="M3 6l9 4 9-4M12 10v12M7 4l10 4"/>
+                                    @break
+
+                                @case('grading')
+                                    <circle cx="12" cy="8" r="6"/>
+                                    <path d="M8 13l-2 9 6-3 6 3-2-9"/>
+                                    <path d="M10 8l1.5 1.5L15 6"/>
+                                    @break
+
+                                @case('competition')
+                                    <path d="M7 3h10v6a5 5 0 0 1-10 0Z"/>
+                                    <path d="M7 5H3v2a5 5 0 0 0 5 5M17 5h4v2a5 5 0 0 1-5 5"/>
+                                    <path d="M12 14v5M7 21h10M9 19h6"/>
+                                    @break
+
+                                @default
+                                    <rect x="2" y="5" width="20" height="14" rx="3"/>
+                                    <path d="M2 10h20M6 15h5"/>
+
+                            @endswitch
+
+                        </svg>
+
+                    </div>
+
+                    <span class="mp-arrow" aria-hidden="true">↗</span>
+
+                </div>
+
+                <div>
+
+                    <strong data-en="{{ $card['label'] }}"
+                            data-zh="{{ $card['zh'] }}">
+                        {{ $card['label'] }}
+                    </strong>
+
+                    <p data-en="{{ $card['description'] }}"
+                       data-zh="{{ $card['description_zh'] }}">
+                        {{ $card['description'] }}
+                    </p>
+
+                </div>
+
+            </a>
+
+        @empty
+
+            <div class="mp-card">
+                <strong data-en="No services available"
+                        data-zh="暂无可用服务">
+                    No services available
+                </strong>
+
+                <p data-en="Please contact your academy for account access."
+                   data-zh="请联系道馆确认您的账号权限。">
+                    Please contact your academy for account access.
+                </p>
+            </div>
+
+        @endforelse
+
+    </div>
+
+    <div class="mp-account">
 
         <a href="{{ route('account.role.select') }}"
-           class="role-switch-back"
            data-en="Switch role"
            data-zh="切换身份">
             Switch role
         </a>
 
-        <form method="POST"
-          action="{{ route('logout') }}"
-          class="auth-form">
+        <form method="POST" action="{{ route('logout') }}">
 
-        @csrf
+            @csrf
 
-        <button type="submit"
-                class="primary-button"
-                data-en="Sign out"
-                data-zh="退出登录">
-            Sign out
-        </button>
+            <button type="submit"
+                    data-en="Sign out"
+                    data-zh="退出登录">
+                Sign out
+            </button>
 
-    </form>
+        </form>
+
+    </div>
 
 </section>
 

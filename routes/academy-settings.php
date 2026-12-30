@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AcademySettingsController;
+use App\Http\Controllers\AcademyStudentPrefixController;
 use App\Http\Middleware\EnsureAcademySettingsEnabled;
 use Illuminate\Support\Facades\Route;
 
@@ -8,6 +9,13 @@ Route::middleware([
     EnsureAcademySettingsEnabled::class,
     'auth',
 ])->group(function () {
+
+    Route::post(
+        '/academy/settings/student-prefix',
+        [AcademyStudentPrefixController::class, 'update']
+    )->middleware('throttle:5,1')
+        ->name('academy.settings.student-prefix');
+
     Route::get(
         '/academy/settings',
         [AcademySettingsController::class, 'show']
