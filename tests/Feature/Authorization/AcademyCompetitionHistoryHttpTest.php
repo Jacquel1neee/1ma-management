@@ -854,4 +854,465 @@ class AcademyCompetitionHistoryHttpTest extends TestCase
                 fn ($summary) => $summary['total_medals'] === 0
             );
     }
+
+    private function d4eCompleteTeamFixture(string $discipline): array
+    {
+        $fixture = $this->teamFixture($discipline);
+
+        $this->inviteFixture($fixture);
+
+        $student = $this->makeStudent();
+
+        DB::table('guardian_student')->insert([
+            'organization_id' => $this->academy->id,
+            'guardian_id' => $fixture[0][4],
+            'student_id' => $student->id,
+            'relationship' => 'parent',
+            'is_primary_contact' => true,
+            'is_emergency_contact' => false,
+            'portal_access_enabled' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->teams()->invite(
+            $fixture[3],
+            $this->academy->id,
+            $fixture[1]->id,
+            $student->id
+        );
+
+        $this->confirmFixture($fixture);
+
+        $parent = $fixture[0][0];
+
+        $this->teams()->respond(
+            $this->participantRequest($parent, 'parent'),
+            $this->academy->id,
+            $fixture[1]->id,
+            $student->id,
+            true
+        );
+
+        $this->actingAs($fixture[2]);
+
+        $fixture[3] = $this->participantRequest(
+            $fixture[2],
+            'owner'
+        );
+
+        return $fixture;
+    }
+
+    private function d4eLockedFixture(string $discipline): array
+    {
+        $fixture = $this->d4eCompleteTeamFixture($discipline);
+
+        $this->teams()->lockRoster(
+            $fixture[3],
+            $this->academy->id,
+            $fixture[1]->id
+        );
+
+        $this->atTime('2027-03-21 03:00:00');
+
+        $fixture[4] = DB::table('academy_competition_team_members')
+            ->where('organization_id', $this->academy->id)
+            ->where('team_id', $fixture[1]->id)
+            ->orderBy('student_id')
+            ->pluck('student_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        return $fixture;
+    }
+
+    public function test_d4e_individual_gold_medal(): void
+    {
+        $f = $this->resultFixture();
+
+        $this->recordFixture($f, 'gold');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $data = $this->get('/member?child='.$f[0][1]->id)
+            ->assertOk()
+            ->viewData('memberDashboard')['achievements'];
+
+        $this->assertSame(1, $data['medals']['gold']);
+        $this->assertSame(1, $data['medals']['total']);
+        $this->assertSame('gold', $data['results'][0]['medal']);
+        $this->assertFalse($data['results'][0]['team']);
+    }
+
+    public function test_d4e_participation_is_not_medal(): void
+    {
+        $f = $this->resultFixture();
+
+        $this->recordFixture($f, 'participation');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $data = $this->get('/member?child='.$f[0][1]->id)
+            ->assertOk()
+            ->viewData('memberDashboard')['achievements'];
+
+        $this->assertSame(0, $data['medals']['total']);
+        $this->assertNull($data['results'][0]['medal']);
+        $this->assertCount(1, $data['results']);
+    }
+
+    public function test_d4e_team_sparring_silver(): void
+    {
+        $f = $this->d4eLockedFixture('team_sparring');
+
+        $this->recordTeam($f, 'silver');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $this->assertCount(2, $f[4]);
+
+        foreach ($f[4] as $studentId) {
+            $data = $this->get('/member?child='.$studentId)
+                ->assertOk()
+                ->viewData('memberDashboard')['achievements'];
+
+            $this->assertSame(1, $data['medals']['silver']);
+            $this->assertSame(1, $data['medals']['total']);
+            $this->assertTrue($data['results'][0]['team']);
+
+            $this->assertSame(
+                'Team Sparring',
+                $data['results'][0]['discipline']['en']
+            );
+        }
+    }
+
+    public function test_d4e_team_pattern_bronze(): void
+    {
+        $f = $this->d4eLockedFixture('team_pattern');
+
+        $this->recordTeam($f, 'bronze');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        foreach ($f[4] as $studentId) {
+            $data = $this->get('/member?child='.$studentId)
+                ->assertOk()
+                ->viewData('memberDashboard')['achievements'];
+
+            $this->assertSame(1, $data['medals']['bronze']);
+            $this->assertSame(1, $data['medals']['total']);
+            $this->assertTrue($data['results'][0]['team']);
+
+            $this->assertSame(
+                'Team Pattern',
+                $data['results'][0]['discipline']['en']
+            );
+        }
+    }
+
+    public function test_d4e_team_disqualified_has_no_medal(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->recordTeam($f, 'disqualified');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $data = $this->get('/member?child='.$f[4][0])
+            ->assertOk()
+            ->viewData('memberDashboard')['achievements'];
+
+        $this->assertSame(0, $data['medals']['total']);
+        $this->assertNull($data['results'][0]['medal']);
+        $this->assertTrue($data['results'][0]['team']);
+    }
+
+    public function test_d4e_team_feature_disabled(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->recordTeam($f, 'gold');
+
+        $this->historyActor($f[0][0], 'parent');
+
+        config(['competitions.teams_enabled' => false]);
+
+        $data = $this->get('/member?child='.$f[4][0])
+            ->assertOk()
+            ->viewData('memberDashboard')['achievements'];
+
+        $this->assertSame(0, $data['medals']['total']);
+        $this->assertSame([], $data['results']);
+    }
+
+    public function test_d4e_competition_notification_count(): void
+    {
+        $f = $this->resultFixture();
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $url = '/member?child='.$f[0][1]->id;
+
+        $before = $this->get($url)
+            ->assertOk()
+            ->viewData('memberDashboard')['member_notices']['competitions'];
+
+        $id = DB::table('academy_notifications')
+            ->insertGetId([
+                'organization_id' => $this->academy->id,
+                'user_id' => $f[0][0]->id,
+                'module' => 'competitions',
+                'event_type' => 'd4e_result',
+                'event_key' => 'competition:'.$f[1]->id.':d4e_result',
+                'title' => 'D4E private competition alert',
+                'message' => 'Internal fixture content',
+                'read_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        $after = $this->get($url)
+            ->assertOk()
+            ->assertDontSee('D4E private competition alert')
+            ->viewData('memberDashboard')['member_notices']['competitions'];
+
+        $this->assertSame($before + 1, $after);
+
+        DB::table('academy_notifications')
+            ->where('id', $id)
+            ->update(['read_at' => now()]);
+
+        $final = $this->get($url)
+            ->assertOk()
+            ->viewData('memberDashboard')['member_notices']['competitions'];
+
+        $this->assertSame($before, $final);
+    }
+
+    private function d4gTeamDashboard(array $fixture, int $studentId)
+    {
+        $this->historyActor($fixture[0][0], 'parent');
+
+        return $this->get('/member?child='.$studentId)
+            ->assertOk();
+    }
+
+    private function d4gTeamCount(array $fixture, int $studentId): int
+    {
+        $response = $this->d4gTeamDashboard(
+            $fixture,
+            $studentId
+        );
+
+        $notices = $response->viewData(
+            'memberDashboard'
+        )['member_notices'];
+
+        $this->assertArrayHasKey('teams', $notices);
+
+        return $notices['teams'];
+    }
+
+    public function test_d4g_team_invitation_notification(): void
+    {
+        $f = $this->teamFixture();
+
+        $this->inviteFixture($f);
+
+        $studentId = (int) $f[0][1]->id;
+
+        $this->assertSame(
+            1,
+            $this->d4gTeamCount($f, $studentId)
+        );
+
+        $this->d4gTeamDashboard($f, $studentId)
+            ->assertSee('data-member-notice="teams"', false)
+            ->assertSee('Team competitions')
+            ->assertSee('团体比赛通知');
+    }
+
+    public function test_d4g_team_locked_roster_notification(): void
+    {
+        $f = $this->lockedFixture();
+
+        foreach ($f[4] as $studentId) {
+            $this->assertSame(
+                1,
+                $this->d4gTeamCount($f, $studentId)
+            );
+        }
+    }
+
+    public function test_d4g_team_sparring_result_notification(): void
+    {
+        $f = $this->d4eLockedFixture('team_sparring');
+
+        $this->recordTeam($f, 'gold');
+
+        foreach ($f[4] as $studentId) {
+            $this->assertSame(
+                2,
+                $this->d4gTeamCount($f, $studentId)
+            );
+        }
+    }
+
+    public function test_d4g_team_pattern_result_notification(): void
+    {
+        $f = $this->d4eLockedFixture('team_pattern');
+
+        $this->recordTeam($f, 'silver');
+
+        foreach ($f[4] as $studentId) {
+            $this->assertSame(
+                2,
+                $this->d4gTeamCount($f, $studentId)
+            );
+        }
+    }
+
+    public function test_d4g_team_sibling_read_isolation(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->assertCount(2, $f[4]);
+
+        [$first, $second] = $f[4];
+
+        $this->assertSame(1, $this->d4gTeamCount($f, $first));
+        $this->assertSame(1, $this->d4gTeamCount($f, $second));
+
+        $member = DB::table('academy_competition_team_members')
+            ->where('organization_id', $this->academy->id)
+            ->where('team_id', $f[1]->id)
+            ->where('student_id', $first)
+            ->value('id');
+
+        $this->assertNotNull($member);
+
+        $updated = DB::table('academy_notifications')
+            ->where('organization_id', $this->academy->id)
+            ->where('user_id', $f[0][0]->id)
+            ->where('event_key', 'competition-team:'.$member.':team_locked')
+            ->whereNull('read_at')
+            ->update(['read_at' => now()]);
+
+        $this->assertSame(1, $updated);
+
+        $this->assertSame(0, $this->d4gTeamCount($f, $first));
+        $this->assertSame(1, $this->d4gTeamCount($f, $second));
+    }
+
+    public function test_d4g_team_notification_feature_lock(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->assertSame(
+            1,
+            $this->d4gTeamCount($f, $f[4][0])
+        );
+
+        config(['competitions.teams_enabled' => false]);
+
+        $response = $this->d4gTeamDashboard($f, $f[4][0]);
+
+        $response->assertDontSee(
+            'data-member-notice="teams"',
+            false
+        );
+
+        $this->assertArrayNotHasKey(
+            'teams',
+            $response->viewData('memberDashboard')['member_notices']
+        );
+    }
+
+    public function test_d4g_team_result_feature_lock(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->recordTeam($f, 'bronze');
+
+        $this->assertSame(
+            2,
+            $this->d4gTeamCount($f, $f[4][0])
+        );
+
+        config(['competitions.results_enabled' => false]);
+
+        $this->assertSame(
+            1,
+            $this->d4gTeamCount($f, $f[4][0])
+        );
+    }
+
+    public function test_d4g_team_revoked_guardian(): void
+    {
+        $f = $this->lockedFixture();
+
+        $this->assertSame(
+            1,
+            $this->d4gTeamCount($f, $f[4][0])
+        );
+
+        DB::table('guardian_student')
+            ->where('organization_id', $this->academy->id)
+            ->where('guardian_id', $f[0][4])
+            ->where('student_id', $f[4][0])
+            ->update(['portal_access_enabled' => false]);
+
+        $this->historyActor($f[0][0], 'parent');
+
+        $this->get('/member?child='.$f[4][0])
+            ->assertNotFound();
+
+        $this->assertSame(
+            1,
+            $this->d4gTeamCount($f, $f[4][1])
+        );
+    }
+
+    public function test_d4g_dashboard_does_not_mark_team_notices_read(): void
+    {
+        $f = $this->lockedFixture();
+
+        $before = DB::table('academy_notifications')
+            ->where('organization_id', $this->academy->id)
+            ->where('user_id', $f[0][0]->id)
+            ->where('event_type', 'team_locked')
+            ->whereNull('read_at')
+            ->count();
+
+        $this->assertSame(2, $before);
+
+        $this->d4gTeamDashboard($f, $f[4][0]);
+
+        $after = DB::table('academy_notifications')
+            ->where('organization_id', $this->academy->id)
+            ->where('user_id', $f[0][0]->id)
+            ->where('event_type', 'team_locked')
+            ->whereNull('read_at')
+            ->count();
+
+        $this->assertSame($before, $after);
+    }
+
+    public function test_d4g_team_registration_feature_lock(): void
+    {
+        $f = $this->lockedFixture();
+
+        config(['competitions.registration_enabled' => false]);
+
+        $response = $this->d4gTeamDashboard($f, $f[4][0]);
+
+        $notices = $response->viewData(
+            'memberDashboard'
+        )['member_notices'];
+
+        $this->assertArrayNotHasKey('teams', $notices);
+        $this->assertArrayNotHasKey('competitions', $notices);
+    }
 }

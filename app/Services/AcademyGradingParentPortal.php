@@ -83,10 +83,15 @@ class AcademyGradingParentPortal
         return app(AcademyPaymentSubmissionService::class)->submit($request, $org, $grantId, $amountMinor, $date, $reference, $proof, $previous);
     }
 
-    private function notices(Request $request, int $org)
+    private function notices(Request $request, int $org, ?int $studentId = null)
     {
         $u = $this->parentUser($request, $org, 'grading.view');
         $base = $this->linked($org, $u->id);
+
+        if ($studentId !== null) {
+            $base->where('ga.student_id', $studentId);
+        }
+
         $paymentAllowed = app(OrganizationAuthorization::class)->allows($u, $request->session(), 'payments.submit');
         $mysql = DB::getDriverName() === 'mysql';
         $g = $mysql ? "concat('grading:',ga.id,':',n.event_type)" : "'grading:' || ga.id || ':' || n.event_type";
@@ -109,6 +114,19 @@ class AcademyGradingParentPortal
             });
     }
 
+    public function unreadForMemberStudent(
+        Request $request,
+        int $org,
+        int $studentId
+    ): int {
+        abort_unless($studentId > 0, 404);
+
+        return $this->notices($request, $org, $studentId)
+            ->where('n.module', 'grading')
+            ->whereNull('n.read_at')
+            ->count();
+    }
+
     public function inbox(Request $request, int $org): array
     {
         $q = $this->notices($request, $org);
@@ -120,10 +138,10 @@ class AcademyGradingParentPortal
     public function markRead(Request $request, int $org, int $id): void
     {
         DB::transaction(function () use ($request, $org, $id) {
-            $row = $this->notices($request,$org)->where('n.id',$id)->lockForUpdate()->first(['n.id', 'n.user_id']);
-            abort_unless($row,404);
-            DB::table('academy_notifications')->where('organization_id',$org)->where('user_id',$row->user_id)
-                ->where('id',$id)->whereNull('read_at')->update(['read_at' => now(), 'updated_at' => now()]);
+            $row = $this->notices($request, $org)->where('n.id', $id)->lockForUpdate()->first(['n.id', 'n.user_id']);
+            abort_unless($row, 404);
+            DB::table('academy_notifications')->where('organization_id', $org)->where('user_id', $row->user_id)
+                ->where('id', $id)->whereNull('read_at')->update(['read_at' => now(), 'updated_at' => now()]);
         });
     }
 }

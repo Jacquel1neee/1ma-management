@@ -224,7 +224,7 @@
     }
 @endphp
 
-<section data-ui="member-portal-dashboard">
+<section data-ui="member-portal-dashboard" id="member-home">
 
     <div class="mp-hero">
 
@@ -243,7 +243,11 @@
 
     </div>
 
-    <h2 class="mp-heading"
+    @if(!empty($memberDashboard))
+        @include('member.student-panel')
+    @endif
+
+    <h2 class="mp-heading" id="member-services"
         data-en="Academy services"
         data-zh="道馆服务">
         Academy services
@@ -341,7 +345,7 @@
 
     </div>
 
-    <div class="mp-account">
+    <div class="mp-account" id="member-account">
 
         <a href="{{ route('account.role.select') }}"
            data-en="Switch role"
@@ -364,5 +368,7 @@
     </div>
 
 </section>
+
+@include('member.mobile-navigation')
 
 @endsection

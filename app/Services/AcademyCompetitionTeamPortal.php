@@ -149,7 +149,8 @@ class AcademyCompetitionTeamPortal
 
     private function notices(
         Request $request,
-        int $organizationId
+        int $organizationId,
+        ?int $studentId = null
     ) {
         $actor = $this->parentUser(
             $request,
@@ -160,6 +161,10 @@ class AcademyCompetitionTeamPortal
             $organizationId,
             (int) $actor->id
         );
+
+        if ($studentId !== null) {
+            $linked->where('tm.student_id', $studentId);
+        }
 
         $key = DB::getDriverName() === 'mysql'
             ? "concat('competition-team:',tm.id,':',n.event_type)"
@@ -201,6 +206,30 @@ class AcademyCompetitionTeamPortal
                         });
                     })
             );
+    }
+
+    public function unreadForMemberStudent(
+        Request $request,
+        int $organizationId,
+        int $studentId
+    ): int {
+        abort_unless($studentId > 0, 404);
+
+        $query = $this->notices(
+            $request,
+            $organizationId,
+            $studentId
+        );
+
+        if (! config('competitions.results_enabled', false)) {
+            $query->where(
+                'n.event_type',
+                '!=',
+                'team_result_recorded'
+            );
+        }
+
+        return $query->whereNull('n.read_at')->count();
     }
 
     public function inbox(

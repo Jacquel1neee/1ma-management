@@ -190,7 +190,15 @@ Route::middleware('auth')->group(function () {
                     403
                 );
 
-                return view('member.dashboard');
+                $memberDashboard = app(
+                    \App\Services\AcademyMemberDashboard::class
+                )->read(request());
+
+                return response()
+                    ->view('member.dashboard', [
+                        'memberDashboard' => $memberDashboard,
+                    ])
+                    ->header('Cache-Control', 'private, no-store');
 
             })->name('dashboard');
 

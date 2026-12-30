@@ -106,10 +106,15 @@ class AcademyCompetitionParentPortal
         return app(AcademyPaymentSubmissionService::class)->submit($request, $org, $grantId, $amountMinor, $date, $reference, $proof, $previous);
     }
 
-    private function notices(Request $request, int $org)
+    private function notices(Request $request, int $org, ?int $studentId = null)
     {
         $u = $this->parentUser($request, $org, 'competitions.view');
         $base = $this->linked($org, $u->id);
+
+        if ($studentId !== null) {
+            $base->where('ga.student_id', $studentId);
+        }
+
         $paymentAllowed = app(OrganizationAuthorization::class)->allows($u, $request->session(), 'payments.submit');
         $mysql = DB::getDriverName() === 'mysql';
         $g = $mysql ? "concat('competition:',ga.id,':',n.event_type)" : "'competition:' || ga.id || ':' || n.event_type";
@@ -130,6 +135,19 @@ class AcademyCompetitionParentPortal
                     });
                 }
             });
+    }
+
+    public function unreadForMemberStudent(
+        Request $request,
+        int $org,
+        int $studentId
+    ): int {
+        abort_unless($studentId > 0, 404);
+
+        return $this->notices($request, $org, $studentId)
+            ->where('n.module', 'competitions')
+            ->whereNull('n.read_at')
+            ->count();
     }
 
     public function inbox(Request $request, int $org): array
