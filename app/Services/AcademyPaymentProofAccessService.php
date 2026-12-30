@@ -88,6 +88,7 @@ class AcademyPaymentProofAccessService
 
             if ($isPayer) {
                 abort_if($isRecipient, 403);
+                app(AcademyGradingParentPortal::class)->checkInvoice($organizationId, (int) $submission->invoice_id, $actor, true);
                 $accessType = 'payer';
             } else {
                 [$authorizedActor, $activeOrganizationId] =

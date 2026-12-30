@@ -102,7 +102,9 @@ class AcademyMembershipBillingService
             $first = ! $this->query(
                 'academy_invoices',
                 $organizationId
-            )->where('membership_id', $membershipId)->exists();
+            )->where('membership_id', $membershipId)->where('billing_key', 'not like', 'grading:%')
+                ->where('billing_key', 'not like', 'competition:%')
+                ->where('billing_key', 'not like', 'team-fee:%')->exists();
 
             $monthly = $first && $period['bonus']
                 ? 0

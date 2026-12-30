@@ -300,3 +300,7 @@ Route::middleware(['auth'])->group(function () {
         ->middleware('throttle:60,1')
         ->name('academy.payer.notifications.read');
 });
+
+require __DIR__.'/academy-grading.php';
+
+require __DIR__.'/academy-competitions.php';

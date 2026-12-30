@@ -9,6 +9,44 @@
         : null;
 @endphp
 
+
+<style>
+.management-sidebar .sidebar-navigation {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-bottom: 16px;
+}
+.management-sidebar .sidebar-link {
+    flex-shrink: 0;
+    min-height: 44px;
+}
+.management-sidebar .sidebar-link.active {
+    font-weight: 700;
+}
+.management-sidebar .sidebar-brand {
+    flex-shrink: 0;
+}
+.management-sidebar .sidebar-bottom {
+    flex-shrink: 0;
+}
+@media (max-height: 850px) {
+    .management-sidebar .sidebar-logo {
+        height: 68px;
+        width: 130px;
+    }
+    .management-sidebar .sidebar-brand {
+        padding-bottom: 12px;
+    }
+    .management-sidebar .sidebar-link {
+        min-height: 40px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+    }
+}
+</style>
+
 <aside class="management-sidebar">
 
     <a href="{{ route('admin.dashboard') }}"
@@ -77,26 +115,6 @@
                     </span>
 
                 </a>
-
-            @else
-
-                <div class="sidebar-link unavailable"
-                     aria-disabled="true">
-
-                    <x-management.icon :name="$item['icon']" />
-
-                    <span data-en="{{ $item['label'] }}"
-                          data-zh="{{ $item['zh'] }}">
-                        {{ $item['label'] }}
-                    </span>
-
-                    <small class="coming-soon-label"
-                           data-en="Soon"
-                           data-zh="即将">
-                        Soon
-                    </small>
-
-                </div>
 
             @endif
 

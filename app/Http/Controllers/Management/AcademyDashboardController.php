@@ -7,10 +7,14 @@ use App\Models\Organization;
 use App\Models\OrganizationMembership;
 use App\Models\Student;
 use App\Services\AcademyCoachingAuthorization;
+use App\Services\AcademyFinanceAuthorization;
+use App\Services\AcademyNotificationInbox;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class AcademyDashboardController extends Controller
 {
@@ -27,6 +31,9 @@ class AcademyDashboardController extends Controller
             'teaching' => null,
             'earnings' => null,
             'weekly' => [],
+            'pending_payments' => null,
+            'notification_unread' => null,
+            'recent_notifications' => [],
         ];
 
         $role = $request->attributes->get('active_role');
@@ -47,6 +54,67 @@ class AcademyDashboardController extends Controller
 
             $metrics['enabled'] = true;
             $metrics['role'] = $role;
+
+            if (
+                $role === 'owner'
+                && Gate::allows('payments.view')
+                && Gate::allows('payments.approve')
+                && Schema::hasTable('academy_payment_receipt_events')
+                && Schema::hasTable('academy_payment_authorizations')
+                && Schema::hasColumn(
+                    'academy_payment_submissions',
+                    'recipient_user_id'
+                )
+            ) {
+                try {
+                    [$financeActor, $financeOrganizationId] =
+                        app(AcademyFinanceAuthorization::class)
+                            ->context($request);
+
+                    if (
+                        (int) $financeOrganizationId === (int) $organizationId
+                        && (int) $financeActor->id === (int) $actor->id
+                    ) {
+                        $metrics['pending_payments'] = DB::table(
+                            'academy_payment_submissions as s'
+                        )
+                            ->join('academy_invoices as i', function ($join) {
+                                $join->on('i.id', '=', 's.invoice_id')
+                                    ->on('i.organization_id', '=', 's.organization_id');
+                            })
+                            ->join('students as st', function ($join) {
+                                $join->on('st.id', '=', 'i.student_id')
+                                    ->on('st.organization_id', '=', 'i.organization_id');
+                            })
+                            ->where('s.organization_id', $financeOrganizationId)
+                            ->where('s.recipient_user_id', $financeActor->id)
+                            ->where('s.submitted_by', '!=', $financeActor->id)
+                            ->where('s.status', 'pending')
+                            ->count();
+                    }
+                } catch (HttpExceptionInterface $exception) {
+                    if (! in_array($exception->getStatusCode(), [403, 404, 503], true)) {
+                        throw $exception;
+                    }
+                }
+            }
+
+            if (Gate::allows('notifications.view')) {
+                $inbox = app(AcademyNotificationInbox::class);
+                $header = $inbox->header($request);
+
+                if ($header !== null) {
+                    $metrics['notification_unread'] = (int) $header['unread'];
+
+                    $metrics['recent_notifications'] = DB::table('academy_notifications')
+                        ->where('organization_id', $organizationId)
+                        ->where('user_id', $actor->id)
+                        ->orderByDesc('id')
+                        ->limit(4)
+                        ->get(['title', 'read_at', 'created_at'])
+                        ->all();
+                }
+            }
 
             $today = CarbonImmutable::now($academy->timezone)
                 ->startOfDay();

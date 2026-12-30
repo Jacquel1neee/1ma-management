@@ -130,25 +130,6 @@
 
                             </a>
 
-                        @else
-
-                            <div class="mobile-more-item unavailable"
-                                 aria-disabled="true">
-
-                                <x-management.icon :name="$item['icon']" />
-
-                                <span data-en="{{ $item['label'] }}"
-                                      data-zh="{{ $item['zh'] }}">
-                                    {{ $item['label'] }}
-                                </span>
-
-                                <small data-en="Soon"
-                                       data-zh="即将">
-                                    Soon
-                                </small>
-
-                            </div>
-
                         @endif
 
 

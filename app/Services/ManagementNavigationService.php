@@ -3,12 +3,111 @@
 namespace App\Services;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 
 class ManagementNavigationService
 {
+    private function gradingNavigationAvailable(
+        Request $request,
+        string $role
+    ): bool {
+        if (
+            ! config('organization.authorization_enabled')
+            || ! $request->hasSession()
+            || ! $request->user()
+            || $request->user()->isDeveloper()
+            || $request->session()->exists(
+                config('platform.session_key')
+            )
+        ) {
+            return false;
+        }
+
+        $enabled = match ($role) {
+            'owner', 'admin' => config(
+                'grading.management_enabled',
+                false
+            ),
+            'coach' => config(
+                'grading.workflow_enabled',
+                false
+            ),
+            default => false,
+        };
+
+        if (! $enabled) {
+            return false;
+        }
+
+        $actor = $request->user()->fresh();
+
+        if (
+            ! $actor
+            || ! $actor->is_active
+            || $actor->must_change_password
+            || $actor->isDeveloper()
+        ) {
+            return false;
+        }
+
+        $permissions = app(OrganizationAuthorization::class);
+
+        $membership = app(OrganizationContext::class)
+            ->resolve(
+                $actor,
+                $request->session()
+            );
+
+        if (
+            ! $membership
+            || ! $membership->is_active
+            || $request->attributes->get('organization_id')
+                !== (int) $membership->organization_id
+            || $permissions->role(
+                $actor,
+                $request->session()
+            ) !== $role
+            || ! $permissions->allows(
+                $actor,
+                $request->session(),
+                'grading.view'
+            )
+        ) {
+            return false;
+        }
+
+        if (
+            ! Schema::hasTable('academy_grading_events')
+            || ! Schema::hasTable('academy_grading_rules')
+            || ! Schema::hasTable('academy_grading_applications')
+            || ! Schema::hasTable('academy_belt_promotions')
+            || ! Schema::hasColumn(
+                'academy_grading_applications',
+                'assigned_coach_profile_id'
+            )
+        ) {
+            return false;
+        }
+
+        if ($role === 'coach') {
+            return DB::table(
+                'academy_coach_profiles'
+            )
+                ->where(
+                    'organization_id',
+                    $membership->organization_id
+                )
+                ->where('user_id', $actor->id)
+                ->where('is_active', true)
+                ->exists();
+        }
+
+        return true;
+    }
+
     private function originalItems(Request $request, array $items): array
     {
         $role = $request->attributes->get('active_role');
@@ -92,6 +191,159 @@ class ManagementNavigationService
                     $available = $available
                         && app(AcademyOwnershipService::class)
                             ->canManageOwnership($request->user());
+                }
+            }
+
+            if (
+                ($item['permission'] ?? null) === 'competitions.view'
+                && $enabled
+            ) {
+                $competitionRole = $request->attributes->get(
+                    'active_role'
+                );
+
+                $competitionActor = $request->user();
+
+                $competitionPermissions = app(
+                    OrganizationAuthorization::class
+                );
+
+                $available = false;
+
+                if (
+                    config('competitions.management_enabled', false)
+                    && $competitionActor
+                    && $competitionActor->is_active
+                    && ! $competitionActor->must_change_password
+                    && ! $competitionActor->isDeveloper()
+                    && ! $request->session()->exists(
+                        config('platform.session_key')
+                    )
+                    && in_array(
+                        $competitionRole,
+                        ['owner', 'admin'],
+                        true
+                    )
+                    && $competitionPermissions->role(
+                        $competitionActor,
+                        $request->session()
+                    ) === $competitionRole
+                    && $competitionPermissions->allows(
+                        $competitionActor,
+                        $request->session(),
+                        'competitions.view'
+                    )
+                    && $competitionPermissions->allows(
+                        $competitionActor,
+                        $request->session(),
+                        'competitions.manage'
+                    )
+                    && Schema::hasTable('academy_competitions')
+                    && Schema::hasTable('academy_competition_divisions')
+                    && Schema::hasColumn(
+                        'academy_competition_divisions',
+                        'team_fee_mode'
+                    )
+                ) {
+                    $competitionMembership = app(
+                        OrganizationContext::class
+                    )->resolve(
+                        $competitionActor,
+                        $request->session()
+                    );
+
+                    if (
+                        $competitionMembership
+                        && $competitionMembership->is_active
+                        && $request->attributes->get('organization_id')
+                            === (int) $competitionMembership->organization_id
+                    ) {
+                        $route = 'academy.competitions.index';
+                        $patterns = ['academy.competitions.*'];
+                        $available = Route::has($route);
+                        $visible = true;
+                    }
+                }
+            }
+
+            if (
+                ($item['permission'] ?? null) === 'competitions.view'
+                && $enabled
+                && $request->attributes->get('active_role') === 'coach'
+                && config('competitions.registration_enabled', false)
+                && $request->user()
+                && $request->user()->is_active
+                && ! $request->user()->must_change_password
+                && ! $request->user()->isDeveloper()
+                && ! $request->session()->exists(config('platform.session_key'))
+                && Schema::hasTable('academy_competition_registrations')
+                && Schema::hasTable('academy_coach_profiles')
+            ) {
+                $competitionCoach = $request->user();
+
+                $competitionPermissions = app(
+                    OrganizationAuthorization::class
+                );
+
+                $competitionMembership = app(
+                    OrganizationContext::class
+                )->resolve($competitionCoach, $request->session());
+
+                if (
+                    $competitionMembership
+                    && $competitionMembership->is_active
+                    && $request->attributes->get('organization_id')
+                        === (int) $competitionMembership->organization_id
+                    && $competitionPermissions->role(
+                        $competitionCoach,
+                        $request->session()
+                    ) === 'coach'
+                    && $competitionPermissions->allows(
+                        $competitionCoach,
+                        $request->session(),
+                        'competitions.approve'
+                    )
+                    && DB::table(
+                        'academy_coach_profiles'
+                    )
+                        ->where(
+                            'organization_id',
+                            $competitionMembership->organization_id
+                        )
+                        ->where('user_id', $competitionCoach->id)
+                        ->where('is_active', true)
+                        ->exists()
+                ) {
+                    $route = 'academy.competitions.review';
+                    $patterns = ['academy.competitions.*'];
+                    $available = Route::has($route);
+                    $visible = true;
+                    $item['label'] = 'Competition Review';
+                    $item['zh'] = '比赛审核';
+                }
+            }
+
+            if (
+                ($item['permission'] ?? null) === 'grading.view'
+                && $enabled
+            ) {
+                $role = $request->attributes->get('active_role');
+
+                if ($this->gradingNavigationAvailable($request, $role)) {
+                    $route = $role === 'coach'
+                        ? 'academy.grading.review'
+                        : 'academy.grading.index';
+
+                    $patterns = ['academy.grading.*'];
+                    $available = Route::has($route);
+                    $visible = true;
+
+                    if ($role === 'coach') {
+                        $item['label'] = 'Grading Review';
+                        $item['zh'] = '考试审核';
+                    }
+                } else {
+                    $available = false;
                 }
             }
 

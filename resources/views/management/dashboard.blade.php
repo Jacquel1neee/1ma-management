@@ -3,9 +3,7 @@
 @section('title', 'Dashboard | 1MA Digital')
 
 @section('content')
-@if(config('organization.authorization_enabled') && in_array(request()->attributes->get('active_role'), ['owner','admin','coach'], true) && !auth()->user()->isDeveloper() && \Illuminate\Support\Facades\Schema::hasColumn('receiving_bank_accounts', 'is_default'))
-<div class="mb-4"><a class="underline" href="{{ route('bank.accounts.show','personal') }}">My Bank Account Settings / 我的收款账户</a></div>
-@endif
+
 
 @php
     $dashboardAppearance = app(
@@ -13,6 +11,70 @@
     )->resolve(request());
 @endphp
 
+
+
+@php
+    $uiNavigation = collect(
+        app(\App\Services\ManagementNavigationService::class)
+            ->items(request(), config('management.navigation', []))
+    )->filter(
+        fn ($item) => ($item['available'] ?? false)
+            && \Illuminate\Support\Facades\Route::has($item['route'])
+    )->keyBy('route');
+
+    $uiRole = $dashboardMetrics['role'] ?? null;
+@endphp
+
+<style>
+.dashboard-page .ui-notice-list {
+    display: grid;
+    gap: 0;
+}
+.dashboard-page .ui-notice-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--border);
+}
+.dashboard-page .ui-notice-row:last-child {
+    border-bottom: 0;
+}
+.dashboard-page .ui-notice-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: 0 0 8px;
+    background: var(--border);
+}
+.dashboard-page .ui-notice-dot.unread {
+    background: var(--brand);
+}
+.dashboard-page .ui-notice-title {
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.dashboard-page .ui-notice-link {
+    color: var(--brand);
+    font-size: 14px;
+    font-weight: 600;
+}
+.dashboard-page .ui-notice-empty {
+    padding: 28px 0;
+    opacity: .7;
+}
+.dashboard-page .ui-stat-link {
+    display: block;
+    min-width: 0;
+}
+.dashboard-page .ui-stat-link .dashboard-stat-card {
+    height: 100%;
+}
+.dashboard-page .ui-stat-link:hover .dashboard-stat-card {
+    border-color: var(--brand);
+}
+</style>
 
 <div class="dashboard-page">
 
@@ -103,11 +165,23 @@
             @endcan
 
             @can('payments.view')
-                <x-management.stat-card
-                    label="Pending Payments"
-                    zh="待审核付款"
-                    icon="wallet"
-                />
+                @if(
+                    ($dashboardMetrics['pending_payments'] ?? null) !== null
+                    && $uiNavigation->has('academy.payments.index')
+                )
+                    <a class="ui-stat-link"
+                       data-ui="pending-payments"
+                       href="{{ route('academy.payments.index', ['status' => 'pending']) }}">
+                        <x-management.stat-card
+                            label="Pending Payments"
+                            zh="待审核付款"
+                            icon="wallet"
+                            :value="$dashboardMetrics['pending_payments']"
+                            caption="Awaiting your review"
+                            caption-zh="等待你审核的付款"
+                        />
+                    </a>
+                @endif
             @endcan
 
             @if(!($dashboardMetrics['enabled'] ?? false) || ($dashboardMetrics['role'] ?? null) === 'coach')
@@ -202,22 +276,72 @@
             @endcan
 
             @can('payments.approve')
-                <x-management.quick-action
-                    label="Review Payments"
-                    zh="审核付款"
-                    icon="wallet"
-                    route-name="admin.payments.index"
-                />
+                @if(
+                    $uiRole === 'owner'
+                    && $uiNavigation->has('academy.payments.index')
+                    && ($dashboardMetrics['pending_payments'] ?? null) !== null
+                )
+                    <x-management.quick-action
+                        label="Review Payments"
+                        zh="审核付款"
+                        icon="wallet"
+                        route-name="academy.payments.index"
+                    />
+                @endif
             @endcan
 
-            @can('notifications.send')
-                <x-management.quick-action
-                    label="Send Announcement"
-                    zh="发送公告"
-                    icon="bell"
-                    route-name="admin.notifications.create"
-                />
+            @can('notifications.view')
+                @if($uiNavigation->has('academy.notifications.index'))
+                    <x-management.quick-action
+                        label="Notification Inbox"
+                        zh="通知中心"
+                        icon="bell"
+                        route-name="academy.notifications.index"
+                    />
+                @endif
             @endcan
+
+            @foreach([
+                'academy.grading.index',
+                'academy.grading.review',
+                'academy.competitions.index',
+                'academy.competitions.review',
+                'academy.memberships.index',
+                'academy.settings.show',
+            ] as $shortcutRoute)
+                @if($uiNavigation->has($shortcutRoute))
+                    @php
+                        $shortcut = $uiNavigation->get($shortcutRoute);
+                    @endphp
+                    <x-management.quick-action
+                        :label="$shortcut['label']"
+                        :zh="$shortcut['zh']"
+                        :icon="$shortcut['icon']"
+                        :route-name="$shortcutRoute"
+                    />
+                @endif
+            @endforeach
+
+            @if(
+                ($dashboardMetrics['enabled'] ?? false)
+                && in_array($uiRole, ['owner', 'admin', 'coach'], true)
+                && \Illuminate\Support\Facades\Route::has('bank.accounts.show')
+                && \Illuminate\Support\Facades\Schema::hasColumn(
+                    'receiving_bank_accounts', 'is_default'
+                )
+            )
+                <a class="dashboard-quick-action"
+                   href="{{ route('bank.accounts.show', 'personal') }}">
+                    <div class="quick-action-icon">
+                        <x-management.icon name="wallet" />
+                    </div>
+                    <span data-en="My Bank Account Settings"
+                          data-zh="我的收款账户">
+                        My Bank Account Settings
+                    </span>
+                    <x-management.icon name="arrow-right" />
+                </a>
+            @endif
 
             @can('staff.create-coach')
                 <x-management.quick-action
@@ -310,37 +434,44 @@
         @endcan
 
         @can('notifications.view')
-
-            <section class="dashboard-panel">
-
-                <div class="dashboard-panel-header">
-                    <h2 data-en="Notifications"
-                        data-zh="通知中心">
-                        Notifications
-                    </h2>
-                </div>
-
-                <div class="dashboard-empty-state">
-
-                    <div class="empty-state-icon">
-                        <x-management.icon name="bell" />
+            @if(
+                ($dashboardMetrics['notification_unread'] ?? null) !== null
+                && $uiNavigation->has('academy.notifications.index')
+            )
+                <section class="dashboard-panel"
+                         data-ui="notification-inbox">
+                    <div class="dashboard-panel-header">
+                        <h2>
+                            <span data-en="Notifications"
+                                  data-zh="通知中心">Notifications</span>
+                            ({{ $dashboardMetrics['notification_unread'] }})
+                        </h2>
+                        <a class="ui-notice-link"
+                           href="{{ route('academy.notifications.index') }}"
+                           data-en="View all"
+                           data-zh="查看全部">View all</a>
                     </div>
 
-                    <strong data-en="Stay updated"
-                            data-zh="掌握最新消息">
-                        Stay updated
-                    </strong>
-
-                    <p data-en="Your announcements and important updates will appear here."
-                       data-zh="公告及重要通知将在这里显示。">
-                        Your announcements and important
-                        updates will appear here.
-                    </p>
-
-                </div>
-
-            </section>
-
+                    <div class="ui-notice-list">
+                        @forelse($dashboardMetrics['recent_notifications'] as $notice)
+                            <a class="ui-notice-row"
+                               href="{{ route('academy.notifications.index') }}">
+                                <span class="ui-notice-dot {{ $notice->read_at === null ? 'unread' : '' }}"
+                                      aria-hidden="true"></span>
+                                <span class="ui-notice-title">
+                                    {{ $notice->title }}
+                                </span>
+                            </a>
+                        @empty
+                            <p class="ui-notice-empty"
+                               data-en="No notifications yet."
+                               data-zh="暂无通知。">
+                                No notifications yet.
+                            </p>
+                        @endforelse
+                    </div>
+                </section>
+            @endif
         @endcan
 
     </div>
