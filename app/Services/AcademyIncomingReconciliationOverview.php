@@ -14,7 +14,7 @@ class AcademyIncomingReconciliationOverview
     public function forRecipient(Request $request): array
     {
         [$actor, $organizationId] =
-            $this->authorization->context($request);
+            app(AcademyIncomingSettlementAuthorization::class)->receiptContext($request);
 
         $items = DB::table(
             'academy_payment_submissions as s'

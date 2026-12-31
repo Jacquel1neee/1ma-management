@@ -64,6 +64,9 @@ class AcademyOutgoingObligationService
                 $amountMinor,
                 $dueOn
             ) {
+                app(AcademyFinancialModuleBoundary::class)
+                    ->assertLocked($organizationId);
+
                 abort_if(
                     (int) $actor->id === $recipientId,
                     422,

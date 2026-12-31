@@ -8,6 +8,7 @@ use App\Models\OrganizationMembership;
 use App\Models\Student;
 use App\Services\AcademyCoachingAuthorization;
 use App\Services\AcademyFinanceAuthorization;
+use App\Services\AcademyModuleVisibility;
 use App\Services\AcademyNotificationInbox;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
@@ -52,11 +53,14 @@ class AcademyDashboardController extends Controller
                 ->whereKey($organizationId)
                 ->firstOrFail();
 
+            $visibility = app(AcademyModuleVisibility::class);
+
             $metrics['enabled'] = true;
             $metrics['role'] = $role;
 
             if (
                 $role === 'owner'
+                && $visibility->module($request, 'finance')
                 && Gate::allows('payments.view')
                 && Gate::allows('payments.approve')
                 && Schema::hasTable('academy_payment_receipt_events')
@@ -122,7 +126,10 @@ class AcademyDashboardController extends Controller
             $monthStart = $today->startOfMonth();
             $monthEnd = $monthStart->addMonth();
 
-            if (Gate::allows('students.view')) {
+            if (
+                $visibility->module($request, 'students')
+                && Gate::allows('students.view')
+            ) {
 
                 $metrics['students'] = Student::query()
                     ->where('organization_id', $organizationId)
@@ -132,6 +139,7 @@ class AcademyDashboardController extends Controller
 
             if (
                 in_array($role, ['owner', 'admin'], true)
+                && $visibility->module($request, 'coaching')
                 && Gate::allows('coaches.view')
             ) {
 
@@ -154,7 +162,10 @@ class AcademyDashboardController extends Controller
                         ->count();
             }
 
-            if (Gate::allows('attendance.view')) {
+            if (
+                $visibility->module($request, 'attendance')
+                && Gate::allows('attendance.view')
+            ) {
 
                 $attendance = DB::table(
                     'academy_student_attendance as attendance'
@@ -221,7 +232,13 @@ class AcademyDashboardController extends Controller
                 }
             }
 
-            if ($role === 'coach') {
+            if (
+                $role === 'coach'
+                && (
+                    $visibility->module($request, 'teaching')
+                    || $visibility->module($request, 'payroll')
+                )
+            ) {
 
                 $teaching =
                     DB::table('academy_teaching_records as records')
@@ -262,7 +279,10 @@ class AcademyDashboardController extends Controller
                             $monthEnd->utc()
                         );
 
-                if (Gate::allows('teaching.view-own')) {
+                if (
+                    $visibility->module($request, 'teaching')
+                    && Gate::allows('teaching.view-own')
+                ) {
 
                     $metrics['teaching'] = (clone $teaching)
                         ->whereIn('records.status', [
@@ -271,7 +291,10 @@ class AcademyDashboardController extends Controller
                         ->count();
                 }
 
-                if (Gate::allows('payroll.view-own')) {
+                if (
+                    $visibility->module($request, 'payroll')
+                    && Gate::allows('payroll.view-own')
+                ) {
 
                     $earnings = (clone $teaching)
                         ->where('records.status', 'approved')

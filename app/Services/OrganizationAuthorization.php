@@ -97,7 +97,24 @@ class OrganizationAuthorization
         Session $session,
         string $permission
     ): bool {
-        return $this->permissions($user, $session)
-            ->containsStrict($permission);
+        if (! $this->permissions($user, $session)
+            ->containsStrict($permission)) {
+            return false;
+        }
+
+        if (! config('academy-modules.enforcement_enabled', false)) {
+            return true;
+        }
+
+        $membership = $this->organizations->resolve(
+            $user,
+            $session
+        );
+
+        return $membership !== null
+            && app(AcademyModuleRuntime::class)->allowsPermission(
+                (int) $membership->organization_id,
+                $permission
+            );
     }
 }

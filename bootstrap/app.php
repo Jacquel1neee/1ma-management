@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\EnforceAcademyModules;
 use App\Http\Middleware\EnsureAccountIsActive;
 use App\Http\Middleware\EnsurePasswordIsChanged;
 use App\Http\Middleware\ProtectStagedStaffRoutes;
@@ -25,6 +26,7 @@ return Application::configure(basePath: dirname(__DIR__))
             ResolveOrganizationContext::class,
             ResolveActiveRole::class,
             ProtectStagedStaffRoutes::class,
+            EnforceAcademyModules::class,
         ]);
 
         //

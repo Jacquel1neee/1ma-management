@@ -425,7 +425,8 @@ class ManagementNavigationService
         $resolved = $this->originalItems($request, $items);
 
         if (! config('organization.authorization_enabled')) {
-            return $resolved;
+            return app(AcademyModuleVisibility::class)
+                ->filterNavigation($request, $resolved);
         }
 
         $notificationHeader = app(
@@ -486,6 +487,112 @@ class ManagementNavigationService
 
         unset($item);
 
-        return $resolved;
+        $filtered = app(AcademyModuleVisibility::class)
+            ->filterNavigation($request, $resolved);
+
+        return $this->appendIncomingSettlement(
+            $request,
+            $resolved,
+            $filtered
+        );
+    }
+
+    private function appendIncomingSettlement(
+        Request $request,
+        array $resolved,
+        array $filtered
+    ): array {
+        if (
+            ! config('organization.authorization_enabled', false)
+            || ! config('academy-modules.enforcement_enabled', false)
+            || ! config('academy-modules.settlement_integration_enabled', false)
+            || $request->attributes->get('active_role') !== 'owner'
+            || ! $request->hasSession()
+            || ! $request->user()
+            || $request->user()->isDeveloper()
+            || $request->session()->exists(config('platform.session_key'))
+            || ! Route::has('academy.payments.index')
+        ) {
+            return $filtered;
+        }
+
+        $organizationId = $request->attributes->get('organization_id');
+
+        if (
+            ! is_int($organizationId)
+            || $organizationId < 1
+            || app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            ) !== AcademySettlementAccessPolicy::SETTLEMENT_ONLY
+        ) {
+            return $filtered;
+        }
+
+        try {
+            [$actor, $authorizedOrganizationId] = app(
+                AcademyIncomingSettlementAuthorization::class
+            )->receiptContext($request);
+        } catch (HttpExceptionInterface $e) {
+            if (! in_array($e->getStatusCode(), [403, 404, 503], true)) {
+                throw $e;
+            }
+
+            return $filtered;
+        }
+
+        if (
+            (int) $authorizedOrganizationId !== $organizationId
+            || (int) $actor->getKey() !== (int) $request->user()->getKey()
+            || ! Schema::hasTable('academy_payment_receipt_events')
+            || ! Schema::hasTable('academy_payment_authorizations')
+            || ! Schema::hasColumn(
+                'academy_payment_submissions',
+                'recipient_user_id'
+            )
+        ) {
+            return $filtered;
+        }
+
+        $hasHistory = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('recipient_user_id', $actor->id)
+            ->where('submitted_by', '!=', $actor->id)
+            ->whereIn('status', ['pending', 'confirmed', 'disputed'])
+            ->exists();
+
+        if (! $hasHistory) {
+            return $filtered;
+        }
+
+        foreach ($filtered as $item) {
+            if (($item['route'] ?? null) === 'academy.payments.index') {
+                return $filtered;
+            }
+        }
+
+        foreach ($resolved as $item) {
+            if (
+                ($item['route'] ?? null) !== 'academy.payments.index'
+                || ! ($item['available'] ?? false)
+            ) {
+                continue;
+            }
+
+            $filtered[] = array_merge($item, [
+                'label' => 'Payment Settlement',
+                'zh' => '历史收款结算',
+                'available' => true,
+                'active' => $request->routeIs(
+                    'academy.payments.index',
+                    'academy.payments.review',
+                    'academy.payments.proof.download'
+                ),
+            ]);
+
+            break;
+        }
+
+        return $filtered;
     }
 }

@@ -16,6 +16,7 @@ use App\Services\AcademyEquipmentFinance;
 use App\Services\AcademyEquipmentInventoryService;
 use App\Services\AcademyEquipmentOrderService;
 use App\Services\AcademyEquipmentPreorderService;
+use App\Services\AcademyModuleRuntime;
 use App\Services\AcademyPaymentPayerAuthorization;
 use App\Services\AcademyPaymentReceiptService;
 use App\Services\AcademyPaymentSubmissionService;
@@ -603,7 +604,8 @@ class AcademyEquipmentNavigationHttpTest extends TestCase
                 $id,
                 $amount,
                 $day,
-                'EQ-BANK-001'
+                'EQ-BANK-001',
+                receiptVerified: true
             );
 
         return [$f, $a, $owner, $r, $org, $invoice, $id, $payment];
@@ -857,5 +859,390 @@ class AcademyEquipmentNavigationHttpTest extends TestCase
         $this->get('/member')
             ->assertOk()
             ->assertDontSee('data-ui="equipment-parent-entry"', false);
+    }
+
+    private function configureModuleSecurity(
+        array $modules,
+        ?int $organizationId = null
+    ): void {
+        $organizationId ??= (int) $this->academy->id;
+
+        $this->assertSame(
+            'sqlite',
+            DB::connection()->getDriverName()
+        );
+
+        $this->assertSame(
+            ':memory:',
+            DB::connection()->getDatabaseName()
+        );
+
+        $actor = auth()->user();
+
+        $this->assertNotNull($actor);
+
+        $modules = app(
+            AcademyModuleRuntime::class
+        )->validateDependencies($modules);
+
+        $previous = DB::table('academy_module_revisions')
+            ->where('organization_id', $organizationId)
+            ->orderByDesc('version')
+            ->first();
+
+        $before = $previous
+            ? json_decode(
+                $previous->enabled_modules,
+                true,
+                512,
+                JSON_THROW_ON_ERROR
+            )
+            : [];
+
+        DB::table('academy_module_revisions')->insert([
+            'uuid' => (string) Str::uuid(),
+            'organization_id' => $organizationId,
+            'changed_by' => $actor->id,
+            'version' => (int) ($previous->version ?? 0) + 1,
+            'enabled_modules' => json_encode(
+                $modules,
+                JSON_THROW_ON_ERROR
+            ),
+            'added_modules' => json_encode(
+                array_values(array_diff($modules, $before)),
+                JSON_THROW_ON_ERROR
+            ),
+            'removed_modules' => json_encode(
+                array_values(array_diff($before, $modules)),
+                JSON_THROW_ON_ERROR
+            ),
+            'created_at' => now(),
+        ]);
+
+        config([
+            'organization.authorization_enabled' => true,
+            'academy-modules.enforcement_enabled' => true,
+            'academy-modules.legacy_unconfigured_enabled' => false,
+        ]);
+    }
+
+    public function test_module_security_owner_disabled_catalog_returns_403(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity(['students']);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_owner_enabled_catalog_returns_200(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertOk();
+    }
+
+    public function test_module_security_parent_cannot_access_owner_catalog(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('parent');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+            'member_portal',
+        ]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_disabled_post_is_forbidden(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity(['students']);
+
+        $this->post(
+            route('academy.equipment.category'),
+            []
+        )->assertForbidden();
+    }
+
+    public function test_module_security_disabled_post_does_not_mutate_revision(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity(['students']);
+
+        $before = DB::table('academy_module_revisions')
+            ->where('organization_id', $this->academy->id)
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+
+        $this->post(
+            route('academy.equipment.category'),
+            ['name' => 'Unauthorized test category']
+        )->assertForbidden();
+
+        $after = DB::table('academy_module_revisions')
+            ->where('organization_id', $this->academy->id)
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+
+        $this->assertSame($before, $after);
+    }
+
+    public function test_module_security_disabled_store_returns_403(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'member_portal',
+        ]);
+
+        $this->get(route('academy.equipment.store'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_enabled_store_returns_200(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'member_portal',
+            'equipment',
+        ]);
+
+        $this->get(route('academy.equipment.store'))
+            ->assertOk();
+    }
+
+    public function test_module_security_disabled_store_preview_returns_403(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'member_portal',
+        ]);
+
+        $this->post(
+            route('academy.equipment.store.preview'),
+            []
+        )->assertForbidden();
+    }
+
+    public function test_module_security_owner_dashboard_hides_equipment(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity(['students']);
+
+        $this->get('/admin')
+            ->assertOk()
+            ->assertDontSee(
+                'data-ui="equipment-owner-entry"',
+                false
+            )
+            ->assertDontSee(
+                'href="'.route('academy.equipment.catalog').'"',
+                false
+            )
+            ->assertDontSee(
+                'href="'.route('academy.equipment.index').'"',
+                false
+            );
+    }
+
+    public function test_module_security_owner_dashboard_keeps_enabled_equipment(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $this->get('/admin')
+            ->assertOk()
+            ->assertSee(
+                'data-ui="equipment-owner-entry"',
+                false
+            )
+            ->assertSee(
+                route('academy.equipment.catalog'),
+                false
+            );
+    }
+
+    public function test_module_security_member_dashboard_hides_disabled_equipment(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'member_portal',
+        ]);
+
+        $this->get('/member')
+            ->assertOk()
+            ->assertDontSee(
+                'data-ui="equipment-parent-entry"',
+                false
+            )
+            ->assertDontSee(
+                route('academy.equipment.store').'#my-orders',
+                false
+            );
+    }
+
+    public function test_module_security_member_dashboard_keeps_enabled_equipment(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'member_portal',
+            'equipment',
+        ]);
+
+        $this->get('/member')
+            ->assertOk()
+            ->assertSee(
+                'data-ui="equipment-parent-entry"',
+                false
+            );
+    }
+
+    public function test_module_security_latest_revision_takes_effect(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertOk();
+
+        $this->configureModuleSecurity(['students']);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_forged_tenant_session_is_denied(): void
+    {
+        $this->equipmentEnabled();
+
+        $user = $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $invalidOrganizationId = (int) DB::table(
+            'organizations'
+        )->max('id') + 1000;
+
+        $this->withSession([
+            OrganizationContext::SESSION_KEY => [
+                'user_id' => $user->id,
+                'organization_id' => $invalidOrganizationId,
+            ],
+        ]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_disabled_membership_is_denied(): void
+    {
+        $this->equipmentEnabled();
+
+        $user = $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        OrganizationMembership::query()
+            ->where('organization_id', $this->academy->id)
+            ->where('user_id', $user->id)
+            ->update(['is_active' => false]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_disabled_organization_is_denied(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $this->academy->forceFill([
+            'is_active' => false,
+        ])->saveOrFail();
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+    }
+
+    public function test_module_security_portal_disable_blocks_member_dashboard(): void
+    {
+        $this->storeFixture();
+
+        $this->configureModuleSecurity([
+            'students',
+            'equipment',
+        ]);
+
+        $this->get('/member')
+            ->assertForbidden();
+    }
+
+    public function test_module_security_enforcement_off_restores_legacy_access(): void
+    {
+        $this->equipmentEnabled();
+        $this->loginAs('owner');
+
+        $this->configureModuleSecurity(['students']);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertForbidden();
+
+        config([
+            'academy-modules.enforcement_enabled' => false,
+        ]);
+
+        $this->get(route('academy.equipment.catalog'))
+            ->assertOk();
     }
 }

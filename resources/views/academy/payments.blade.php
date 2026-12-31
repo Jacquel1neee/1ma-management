@@ -4,7 +4,9 @@
 <div class="academy-workspace space-y-6">
     <div>
         <h1 class="text-2xl font-semibold">
-            {{ __('Payments') }}
+            {{ ($settlementOnly ?? false)
+                ? __('Payment Settlement')
+                : __('Payments') }}
         </h1>
 
         <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -13,6 +15,17 @@
     </div>
 
 
+    @if($settlementOnly ?? false)
+        <div data-settlement-only="true"
+             class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            <p class="font-semibold">
+                {{ __('Historical payment settlement') }}
+            </p>
+            <p class="mt-1">
+                {{ __('Finance is disabled. Existing payment receipts may still be reviewed and settled by their authorized recipient.') }}
+            </p>
+        </div>
+    @else
     <div>
         <a href="{{ route('academy.payments.authorizations.index') }}"
            class="inline-flex rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">
@@ -41,6 +54,8 @@
                 {{ __('Payroll') }}
             </a>
         </nav>
+    @endif
+
     @endif
 
     @if(session('payment_saved'))

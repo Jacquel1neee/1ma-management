@@ -770,7 +770,8 @@ class AcademyCompetitionResultTest extends TestCase
             $id,
             5000,
             $day,
-            'BANK-RESULT-001'
+            'BANK-RESULT-001',
+            receiptVerified: true
         );
 
         $this->atTime('2027-03-21 03:00:00');

@@ -13,6 +13,7 @@ use App\Models\ReceivingBankAccount;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\AcademyMembershipLifecycleService;
+use App\Services\AcademyPaymentProofStorage;
 use App\Services\AcademyPaymentReceiptService;
 use App\Services\OrganizationContext;
 use Carbon\Carbon;
@@ -20,8 +21,10 @@ use Carbon\CarbonImmutable;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
 use Tests\TestCase;
@@ -1522,6 +1525,49 @@ class AcademyOperationsHttpTest extends TestCase
             'is_default' => true,
         ])->saveOrFail();
 
+        Storage::fake('local');
+
+        $storedProof = app(
+            AcademyPaymentProofStorage::class
+        )->store(
+            (int) $this->academy->id,
+            UploadedFile::fake()->image(
+                'operations-receipt.png'
+            )
+        );
+
+        $this->assertArrayHasKey(
+            'proof_path',
+            $storedProof
+        );
+
+        $this->assertArrayHasKey(
+            'proof_sha256',
+            $storedProof
+        );
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($storedProof['proof_path'])
+        );
+
+        $this->assertSame(
+            $storedProof['proof_sha256'],
+            hash(
+                'sha256',
+                $disk->get($storedProof['proof_path'])
+            )
+        );
+
+        app(
+            AcademyPaymentProofStorage::class
+        )->verify(
+            (int) $this->academy->id,
+            $storedProof['proof_path'],
+            $storedProof['proof_sha256']
+        );
+
         $submission = new AcademyPaymentSubmission;
 
         $submission->forceFill([
@@ -1531,8 +1577,8 @@ class AcademyOperationsHttpTest extends TestCase
             'currency' => $this->academy->currency,
             'transferred_on' => $today,
             'transfer_reference' => 'TEST-'.Str::random(16),
-            'proof_path' => 'testing/receipt.jpg',
-            'proof_sha256' => hash('sha256', 'receipt-test'),
+            'proof_path' => $storedProof['proof_path'],
+            'proof_sha256' => $storedProof['proof_sha256'],
             'status' => 'pending',
             'submitted_by' => $payer->id,
             'recipient_user_id' => $owner->id,
@@ -1572,7 +1618,8 @@ class AcademyOperationsHttpTest extends TestCase
                         (int) $request->input('submission_id'),
                         (int) $request->input('actual_amount'),
                         $request->input('received_on'),
-                        $request->input('bank_reference')
+                        $request->input('bank_reference'),
+                        receiptVerified: $request->boolean('receipt_verified')
                     );
 
                     return response()->json([
@@ -1626,6 +1673,7 @@ class AcademyOperationsHttpTest extends TestCase
             'actual_amount' => $amount,
             'received_on' => $fixture[5],
             'bank_reference' => 'BANK-'.Str::random(16),
+            'receipt_verified' => true,
         ], $overrides);
     }
 
@@ -1729,7 +1777,8 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $payload
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonPath('message', 'This payment submission has already been reviewed.');
 
         $this->assertDatabaseCount('academy_payments', 1);
         $this->assertDatabaseCount('academy_payment_allocations', 1);
@@ -1820,7 +1869,8 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $this->receiptPayload($fixture)
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonPath('message', 'Invalid academy receiving account.');
 
         $this->assertDatabaseCount('academy_payments', 0);
     }
@@ -1834,7 +1884,8 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $this->receiptPayload($fixture, 1000)
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonPath('message', 'Received amount differs from submitted amount. Report an issue first.');
 
         $this->assertDatabaseHas('academy_payment_submissions', [
             'id' => $fixture[4],
@@ -1853,7 +1904,8 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $this->receiptPayload($fixture, 20000)
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonPath('message', 'Payment exceeds the outstanding invoice balance.');
 
         $this->assertDatabaseCount('academy_payments', 0);
         $this->assertDatabaseCount('academy_payment_allocations', 0);
@@ -1898,7 +1950,8 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $this->receiptPayload($fixture)
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonPath('message', 'This payment submission has already been reviewed.');
     }
 
     public function test_receipt_audit_failure_rolls_back_entire_payment(): void
@@ -1914,7 +1967,16 @@ class AcademyOperationsHttpTest extends TestCase
         $this->postJson(
             '/__tests/payment-receipt/confirm',
             $this->receiptPayload($fixture)
-        )->assertUnprocessable();
+        )->assertUnprocessable()
+            ->assertJsonMissing([
+                'message' => 'Actual bank receipt must be verified.',
+            ])
+            ->assertJsonMissing([
+                'message' => 'Payment proof is unavailable.',
+            ])
+            ->assertJsonMissing([
+                'message' => 'Payment proof integrity check failed.',
+            ]);
 
         $this->assertDatabaseCount('academy_payments', 0);
         $this->assertDatabaseCount('academy_payment_allocations', 0);

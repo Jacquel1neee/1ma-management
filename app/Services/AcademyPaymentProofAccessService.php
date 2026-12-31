@@ -13,7 +13,7 @@ use Symfony\Component\HttpFoundation\Response;
 class AcademyPaymentProofAccessService
 {
     public function __construct(
-        private AcademyFinanceAuthorization $authorization,
+        private AcademyIncomingSettlementAuthorization $authorization,
         private AcademyPaymentProofStorage $storage,
         private AuditLogService $audit,
     ) {}
@@ -92,7 +92,7 @@ class AcademyPaymentProofAccessService
                 $accessType = 'payer';
             } else {
                 [$authorizedActor, $activeOrganizationId] =
-                    $this->authorization->context($request);
+                    $this->authorization->receiptContext($request);
 
                 abort_unless(
                     (int) $authorizedActor->id === (int) $actor->id

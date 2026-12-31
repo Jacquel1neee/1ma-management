@@ -764,7 +764,8 @@ class AcademyCompetitionPaymentHttpTest extends TestCase
             $submissionId,
             $amount ?? (int) $charge->fee_minor,
             now()->toDateString(),
-            'TEAM-BANK-'.$submissionId
+            'TEAM-BANK-'.$submissionId,
+            receiptVerified: true
         );
     }
 

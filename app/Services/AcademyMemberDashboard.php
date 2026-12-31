@@ -86,6 +86,15 @@ class AcademyMemberDashboard
                     return null;
                 }
 
+                $visibility = app(AcademyModuleVisibility::class);
+
+                if (
+                    ! $visibility->module($request, 'member_portal')
+                    || ! $visibility->module($request, 'students')
+                ) {
+                    return null;
+                }
+
                 $students = collect();
 
                 if ($role === 'parent') {
@@ -187,7 +196,10 @@ class AcademyMemberDashboard
 
                 $end = $begin->addMonth();
 
-                $available = Schema::hasTable(
+                $available = $visibility->module(
+                    $request,
+                    'attendance'
+                ) && Schema::hasTable(
                     'academy_student_attendance'
                 ) && Schema::hasTable('academy_class_sessions');
 
@@ -340,37 +352,62 @@ class AcademyMemberDashboard
         string $role,
         CarbonImmutable $now
     ): ?array {
+        $visibility = app(AcademyModuleVisibility::class);
+
+        $membershipEnabled = $visibility->module(
+            $request,
+            'membership'
+        );
+
+        $financeEnabled = $visibility->module(
+            $request,
+            'finance'
+        );
+
+        $membershipAvailable = Schema::hasTable(
+            'academy_student_memberships'
+        ) && Schema::hasTable('academy_membership_plans');
+
         if (
-            ! Schema::hasTable('academy_student_memberships')
-            || ! Schema::hasTable('academy_membership_plans')
+            ! config('academy-modules.enforcement_enabled', false)
+            && ! $membershipAvailable
         ) {
             return null;
         }
 
-        $membership = DB::table('academy_student_memberships as m')
-            ->join('academy_membership_plans as p', function ($join) {
-                $join->on('p.id', '=', 'm.plan_id')
-                    ->on('p.organization_id', '=', 'm.organization_id');
-            })
-            ->where('m.organization_id', $org)
-            ->where('m.student_id', $studentId)
-            ->first([
-                'm.id',
-                'm.status',
-                'm.starts_on',
-                'm.ends_on',
-                'm.next_billing_on',
-                'm.monthly_fee_minor',
-                'm.currency',
-                'p.name as plan_name',
-            ]);
+        if (! $membershipEnabled && ! $financeEnabled) {
+            return null;
+        }
 
-        $financeAllowed = $role === 'parent'
-            && $this->permissions->allows(
+        $membership = null;
+
+        if ($membershipEnabled && $membershipAvailable) {
+            $membership = DB::table('academy_student_memberships as m')
+                ->join('academy_membership_plans as p', function ($join) {
+                    $join->on('p.id', '=', 'm.plan_id')
+                        ->on('p.organization_id', '=', 'm.organization_id');
+                })
+                ->where('m.organization_id', $org)
+                ->where('m.student_id', $studentId)
+                ->first([
+                    'm.id',
+                    'm.status',
+                    'm.starts_on',
+                    'm.ends_on',
+                    'm.next_billing_on',
+                    'm.monthly_fee_minor',
+                    'm.currency',
+                    'p.name as plan_name',
+                ]);
+        }
+
+        $financeAllowed = $financeEnabled
+            && $role === 'parent'
+            && (app(AcademyModuleVisibility::class)->module($request, 'finance') && $this->permissions->allows(
                 $actor,
                 $request->session(),
                 'payments.submit'
-            );
+            ));
 
         $today = $now->toDateString();
 
@@ -673,11 +710,11 @@ class AcademyMemberDashboard
 
         $gradingEnabled = config('grading.parent_enabled', false)
             && config('grading.workflow_enabled', false)
-            && $this->permissions->allows(
+            && (app(AcademyModuleVisibility::class)->module($request, 'grading') && $this->permissions->allows(
                 $actor,
                 $request->session(),
                 'grading.view'
-            )
+            ))
             && Schema::hasTable('academy_grading_events')
             && Schema::hasTable('academy_grading_applications')
             && Schema::hasTable('academy_belt_promotions');
@@ -795,11 +832,11 @@ class AcademyMemberDashboard
         $competitionsEnabled =
             config('competitions.registration_enabled', false)
             && config('competitions.results_enabled', false)
-            && $this->permissions->allows(
+            && (app(AcademyModuleVisibility::class)->module($request, 'competitions') && $this->permissions->allows(
                 $actor,
                 $request->session(),
                 'competitions.view'
-            )
+            ))
             && Schema::hasTable('academy_competition_results');
 
         if (! $competitionsEnabled) {
@@ -934,11 +971,11 @@ class AcademyMemberDashboard
             && Route::has(
                 'academy.grading.parent'
             )
-            && $this->permissions->allows(
+            && (app(AcademyModuleVisibility::class)->module($request, 'grading') && $this->permissions->allows(
                 $actor,
                 $request->session(),
                 'grading.view'
-            )
+            ))
         ) {
             $items['grading'] = app(
                 AcademyGradingParentPortal::class
@@ -955,11 +992,11 @@ class AcademyMemberDashboard
             && Route::has(
                 'academy.competitions.payments.index'
             )
-            && $this->permissions->allows(
+            && (app(AcademyModuleVisibility::class)->module($request, 'competitions') && $this->permissions->allows(
                 $actor,
                 $request->session(),
                 'competitions.view'
-            )
+            ))
         ) {
             $items['competitions'] = app(
                 AcademyCompetitionParentPortal::class

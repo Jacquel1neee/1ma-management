@@ -603,7 +603,8 @@ class AcademyEquipmentStoreHttpTest extends TestCase
                 $id,
                 $amount,
                 $day,
-                'EQ-BANK-001'
+                'EQ-BANK-001',
+                receiptVerified: true
             );
 
         return [$f, $a, $owner, $r, $org, $invoice, $id, $payment];

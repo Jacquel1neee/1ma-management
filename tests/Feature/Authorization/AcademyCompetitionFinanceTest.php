@@ -676,7 +676,8 @@ class AcademyCompetitionFinanceTest extends TestCase
                 $id,
                 5000,
                 $day,
-                'BANK-COMP-002'
+                'BANK-COMP-002',
+                receiptVerified: true
             )
         );
 
@@ -690,7 +691,8 @@ class AcademyCompetitionFinanceTest extends TestCase
             $id,
             5000,
             $day,
-            'BANK-COMP-002'
+            'BANK-COMP-002',
+            receiptVerified: true
         );
 
         $this->assertDatabaseHas('academy_payments', [

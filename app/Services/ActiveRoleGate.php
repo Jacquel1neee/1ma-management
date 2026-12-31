@@ -44,6 +44,14 @@ class ActiveRoleGate
         }
 
         if (! config('organization.authorization_enabled', false)) {
+            if (
+                config('academy-modules.enforcement_enabled', false)
+                && app(AcademyModuleRuntime::class)
+                    ->modulesForPermission($ability) !== []
+            ) {
+                return false;
+            }
+
             return $this->authorization->allows(
                 $user,
                 $ability

@@ -7,6 +7,7 @@ use App\Models\AcademyOutgoingPayment;
 use App\Models\AcademyOutgoingReceiptEvent;
 use App\Models\AcademyOutgoingSubmission;
 use App\Models\Organization;
+use App\Models\ReceivingBankAccount;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use DomainException;
@@ -164,8 +165,22 @@ class AcademyOutgoingPaymentService
         string $reference,
         UploadedFile $proof,
         string $password,
-        ?int $previousSubmissionId = null
+        ?int $previousSubmissionId = null,
+        ?int $reservationId = null
     ): int {
+
+        abort_if(
+            $reservationId !== null
+            && (
+                $reservationId < 1
+                || $previousSubmissionId === null
+                || $previousSubmissionId < 1
+                || ! config('organization.authorization_enabled', false)
+                || ! config('academy-modules.settlement_integration_enabled', false)
+            ),
+            403
+        );
+
         $this->authorization->owner(
             $request,
             $organizationId
@@ -205,8 +220,16 @@ class AcademyOutgoingPaymentService
                     $proof,
                     $password,
                     $previousSubmissionId,
+                    $reservationId,
                     &$stored
                 ) {
+                    app(AcademySettlementServiceBoundary::class)
+                        ->assertLocked(
+                            $organizationId,
+                            AcademySettlementAccessPolicy::SUBMIT_OUTGOING,
+                            $obligationId
+                        );
+
                     abort_unless(
                         Hash::check($password, $actor->password),
                         403
@@ -229,11 +252,24 @@ class AcademyOutgoingPaymentService
                         $recipientId
                     );
 
-                    $bank = $this->authorization->receivingAccount(
-                        $organizationId,
-                        $recipientId,
-                        $bankId
-                    );
+                    if ($reservationId === null) {
+                        $bank = $this->authorization->receivingAccount(
+                            $organizationId,
+                            $recipientId,
+                            $bankId
+                        );
+                    } else {
+                        // Historical evidence only. The reservation
+                        // must still be validated before storing proof.
+                        $bank = ReceivingBankAccount::query()
+                            ->where('organization_id', $organizationId)
+                            ->where('recipient_user_id', $recipientId)
+                            ->whereKey($bankId)
+                            ->lockForUpdate()
+                            ->first();
+
+                        abort_unless($bank, 403);
+                    }
 
                     abort_unless(
                         in_array(
@@ -335,9 +371,57 @@ class AcademyOutgoingPaymentService
                         );
                     }
 
+                    $reservedSnapshot = null;
+
+                    if ($reservationId !== null) {
+                        try {
+                            [$reservedTransfer, , $reservedSnapshot] = app(
+                                AcademyRetryTransferReservationLifecycle::class
+                            )->requireReservedProofLocked(
+                                'outgoing',
+                                $organizationId,
+                                $reservationId,
+                                $previousSubmissionId,
+                                (int) $actor->id,
+                                $recipientId,
+                                (int) $bank->id,
+                                $obligation->currency,
+                                $amountMinor
+                            );
+
+                            // The transfer date is a calendar date,
+                            // interpreted in the academy's timezone.
+                            // The proof upload itself may occur later.
+                            $reservedFrom = CarbonImmutable::parse(
+                                $reservedTransfer->reserved_at_utc,
+                                'UTC'
+                            )->setTimezone(
+                                $organization->timezone
+                            )->toDateString();
+
+                            $reservedUntil = CarbonImmutable::parse(
+                                $reservedTransfer->transfer_deadline_at_utc,
+                                'UTC'
+                            )->setTimezone(
+                                $organization->timezone
+                            )->toDateString();
+
+                            if (
+                                $transferredOn < $reservedFrom
+                                || $transferredOn > $reservedUntil
+                            ) {
+                                throw new DomainException(
+                                    'Transfer date is outside the reserved transfer window.'
+                                );
+                            }
+                        } catch (DomainException $exception) {
+                            abort(422, $exception->getMessage());
+                        }
+                    }
+
                     $retryGrant = null;
 
-                    if ($previousSubmissionId !== null) {
+                    if ($reservationId === null && $previousSubmissionId !== null) {
                         try {
                             // Optional legacy retry authorization.
                             // A rejected proof may be resubmitted without
@@ -442,14 +526,29 @@ class AcademyOutgoingPaymentService
                         'proof_path' => $stored['proof_path'],
                         'proof_sha256' => $stored['proof_sha256'],
                         'bank_account_snapshot' => [
-                            'bank_name' => $bank->bank_name,
-                            'account_holder' => $bank->account_holder,
-                            'account_number' => $bank->account_number,
+                            'bank_name' => $reservedSnapshot['bank_name'] ?? $bank->bank_name,
+                            'account_holder' => $reservedSnapshot['account_holder'] ?? $bank->account_holder,
+                            'account_number' => $reservedSnapshot['account_number'] ?? $bank->account_number,
                         ],
                         'status' => 'pending',
                     ])->save();
 
-                    if ($retryGrant !== null) {
+                    if ($reservationId !== null) {
+                        try {
+                            app(
+                                AcademyRetryTransferReservationLifecycle::class
+                            )->completeReservedProofLocked(
+                                'outgoing',
+                                $organizationId,
+                                $reservationId,
+                                $previousSubmissionId,
+                                (int) $submission->id,
+                                (int) $actor->id
+                            );
+                        } catch (DomainException $exception) {
+                            abort(422, $exception->getMessage());
+                        }
+                    } elseif ($retryGrant !== null) {
                         try {
                             app(AcademyPaymentRetryLifecycle::class)
                                 ->consumeLocked(
@@ -560,6 +659,32 @@ class AcademyOutgoingPaymentService
                     (int) $organization->id === $organizationId,
                     403
                 );
+
+                if (
+                    config('academy-modules.enforcement_enabled', false)
+                    && config('academy-modules.settlement_integration_enabled', false)
+                    && app(AcademySettlementAccessPolicy::class)->mode(
+                        $organizationId,
+                        'finance'
+                    ) === AcademySettlementAccessPolicy::SETTLEMENT_ONLY
+                ) {
+                    $settlementSource = $this->submission(
+                        $organizationId,
+                        $submissionId
+                    );
+
+                    app(AcademySettlementServiceBoundary::class)
+                        ->assertLocked(
+                            $organizationId,
+                            $settlementSource->status === 'disputed'
+                                ? AcademySettlementAccessPolicy::RECONCILE_OUTGOING
+                                : AcademySettlementAccessPolicy::REVIEW_OUTGOING,
+                            $submissionId
+                        );
+                } else {
+                    app(AcademyFinancialModuleBoundary::class)
+                        ->assertLocked($organizationId);
+                }
 
                 $submission = $this->submission(
                     $organizationId,

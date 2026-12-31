@@ -18,6 +18,13 @@ class AcademyGradingAuthorization
         [$actor, $organizationId, $role] =
             $this->authorization->context($request);
 
+        if (config('academy-modules.enforcement_enabled', false)) {
+            app(AcademyModuleRuntime::class)->requireEnabled(
+                (int) $organizationId,
+                'grading'
+            );
+        }
+
         abort_unless(
             Schema::hasTable('academy_grading_events')
             && Schema::hasTable('academy_grading_rules')

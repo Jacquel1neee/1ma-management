@@ -20,6 +20,13 @@ class AcademyFinanceAuthorization
 
         abort_unless($role === 'owner', 403);
 
+        if (config('academy-modules.enforcement_enabled', false)) {
+            app(AcademyModuleRuntime::class)->requireEnabled(
+                (int) $organizationId,
+                'finance'
+            );
+        }
+
         abort_unless(
             Schema::hasTable('academy_membership_plans')
             && Schema::hasTable('academy_invoices')

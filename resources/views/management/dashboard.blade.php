@@ -204,7 +204,8 @@
 
         <div class="dashboard-stat-grid">
 
-            @can('students.view')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'students'))
+@can('students.view')
                 <x-management.stat-card
                     label="Active Students"
                     zh="活跃学生"
@@ -215,8 +216,10 @@
                     :caption-zh="($dashboardMetrics['students'] ?? null) !== null ? '活跃学生' : '等待数据'"
                 />
             @endcan
+@endif
 
-            @can('coaches.view')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'coaching'))
+@can('coaches.view')
                 <x-management.stat-card
                     label="Active Coaches"
                     zh="活跃教练"
@@ -227,8 +230,10 @@
                     :caption-zh="($dashboardMetrics['coaches'] ?? null) !== null ? '活跃教练' : '等待数据'"
                 />
             @endcan
+@endif
 
-            @can('attendance.view')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'attendance'))
+@can('attendance.view')
                 <x-management.stat-card
                     label="Today's Attendance"
                     zh="今日出席"
@@ -239,8 +244,10 @@
                     :caption-zh="($dashboardMetrics['attendance'] ?? null) !== null ? '出席及迟到记录' : '等待数据'"
                 />
             @endcan
+@endif
 
-            @can('payments.view')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'finance'))
+@can('payments.view')
                 @if(
                     ($dashboardMetrics['pending_payments'] ?? null) !== null
                     && $uiNavigation->has('academy.payments.index')
@@ -259,9 +266,11 @@
                     </a>
                 @endif
             @endcan
+@endif
 
             @if(!($dashboardMetrics['enabled'] ?? false) || ($dashboardMetrics['role'] ?? null) === 'coach')
-            @can('teaching.view-own')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'teaching'))
+@can('teaching.view-own')
                 <x-management.stat-card
                     label="My Teaching Sessions"
                     zh="我的教学堂数"
@@ -272,10 +281,12 @@
                     :caption-zh="($dashboardMetrics['teaching'] ?? null) !== null ? '本月教学记录' : '等待数据'"
                 />
             @endcan
+@endif
             @endif
 
             @if(!($dashboardMetrics['enabled'] ?? false) || ($dashboardMetrics['role'] ?? null) === 'coach')
-            @can('payroll.view-own')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'payroll'))
+@can('payroll.view-own')
                 <x-management.stat-card
                     label="My Monthly Earnings"
                     zh="我的本月薪资"
@@ -286,6 +297,7 @@
                     :caption-zh="($dashboardMetrics['earnings'] ?? null) !== null ? '已批准，未必已支付' : '等待数据'"
                 />
             @endcan
+@endif
             @endif
 
         </div>
@@ -301,7 +313,8 @@
 
         <div class="dashboard-action-grid" id="ui-primary-actions">
 
-            @can('attendance.create')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'attendance'))
+@can('attendance.create')
                 <x-management.quick-action
                     label="Take Attendance"
                     zh="学生点名"
@@ -309,8 +322,10 @@
                     :route-name="($dashboardMetrics['enabled'] ?? false) ? 'academy.attendance.index' : 'admin.attendance.create'"
                 />
             @endcan
+@endif
 
-            @can('teaching.check-in')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'teaching'))
+@can('teaching.check-in')
                 <x-management.quick-action
                     label="Teaching Check-in"
                     zh="教练签到"
@@ -318,6 +333,7 @@
                     :route-name="($dashboardMetrics['enabled'] ?? false) ? 'academy.teaching.index' : 'admin.teaching.check-in'"
                 />
             @endcan
+@endif
 
             @if(
                 ($dashboardMetrics['enabled'] ?? false)
@@ -342,7 +358,8 @@
                 />
             @endif
 
-            @can('students.create')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'students'))
+@can('students.create')
                 <x-management.quick-action
                     label="Add Student"
                     zh="新增学生"
@@ -350,8 +367,10 @@
                     route-name="admin.students.create"
                 />
             @endcan
+@endif
 
-            @can('payments.approve')
+            @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'finance'))
+@can('payments.approve')
                 @if(
                     $uiRole === 'owner'
                     && $uiNavigation->has('academy.payments.index')
@@ -365,6 +384,7 @@
                     />
                 @endif
             @endcan
+@endif
 
             @can('notifications.view')
                 @if($uiNavigation->has('academy.notifications.index'))
@@ -659,7 +679,8 @@
 
     <div class="dashboard-detail-grid">
 
-        @can('attendance.view')
+        @if(app(\App\Services\AcademyModuleVisibility::class)->module(request(), 'attendance'))
+@can('attendance.view')
 
             <section class="dashboard-panel">
 
@@ -733,6 +754,7 @@
             </section>
 
         @endcan
+@endif
 
         @can('notifications.view')
             @if(

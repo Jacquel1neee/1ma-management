@@ -4,6 +4,7 @@ namespace Tests\Feature\Authorization;
 
 use App\Http\Middleware\EnsureAcademySettingsEnabled;
 use App\Models\AcademyIncomingRetryAuthorization;
+use App\Models\AcademyIncomingRetryTransferReservation;
 use App\Models\AcademyPaymentReceiptEvent;
 use App\Models\AcademyPaymentSubmission;
 use App\Models\AuditLog;
@@ -13,20 +14,27 @@ use App\Models\OrganizationUserRole;
 use App\Models\ReceivingBankAccount;
 use App\Models\Student;
 use App\Models\User;
+use App\Services\AcademyBillingPeriod;
 use App\Services\AcademyMembershipLifecycleService;
+use App\Services\AcademyModuleFinancialProtection;
+use App\Services\AcademyModuleRegistry;
+use App\Services\AcademyModuleRuntime;
 use App\Services\AcademyPaymentNotificationService;
 use App\Services\AcademyPaymentPayerAuthorization;
 use App\Services\AcademyPaymentProofStorage;
 use App\Services\AcademyPaymentReceiptService;
+use App\Services\AcademyPaymentRetryAuthorizationService;
 use App\Services\AcademyPaymentRetryLifecycle;
 use App\Services\AcademyPaymentSubmissionService;
 use App\Services\AcademyRetryReservationGuard;
 use App\Services\AcademyRetryTransferReservationLifecycle;
+use App\Services\AcademySettlementAccessPolicy;
 use App\Services\OrganizationContext;
 use Carbon\CarbonImmutable;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -35,7 +43,9 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tests\TestCase;
 
 class AcademyPaymentSubmissionHttpTest extends TestCase
@@ -248,7 +258,8 @@ class AcademyPaymentSubmissionHttpTest extends TestCase
                         (int) $request->input('submission_id'),
                         (int) $request->input('actual_amount'),
                         $request->input('received_on'),
-                        $request->input('bank_reference')
+                        $request->input('bank_reference'),
+                        receiptVerified: $request->boolean('receipt_verified')
                     );
 
                     return response()->json([
@@ -532,6 +543,7 @@ class AcademyPaymentSubmissionHttpTest extends TestCase
         array $overrides = []
     ): array {
         return array_merge([
+            'receipt_verified' => true,
             'organization_id' => $this->academy->id,
             'submission_id' => $submissionId,
             'actual_amount' => 2000,
@@ -4905,5 +4917,7160 @@ class AcademyPaymentSubmissionHttpTest extends TestCase
                 ->count()
         );
 
+    }
+
+    private function configureFinancialLifecycleModules(
+        array $modules,
+        int $actorId
+    ): void {
+        $this->assertTrue(app()->environment('testing'));
+
+        $this->assertSame(
+            ':memory:',
+            DB::connection()->getDatabaseName()
+        );
+
+        $this->assertSame(
+            0,
+            DB::transactionLevel()
+        );
+
+        $runtime = app(
+            AcademyModuleRuntime::class
+        );
+
+        $modules = $runtime->validateDependencies($modules);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertDatabaseHas('organizations', [
+            'id' => $organizationId,
+            'is_active' => true,
+        ]);
+
+        $registry = app(
+            AcademyModuleRegistry::class
+        );
+
+        $current = $registry->current($organizationId);
+
+        $previous = $current['modules'] ?? [];
+
+        DB::table('academy_module_revisions')->insert([
+            'uuid' => (string) Str::uuid(),
+            'organization_id' => $organizationId,
+            'changed_by' => $actorId,
+            'version' => ($current['version'] ?? 0) + 1,
+            'enabled_modules' => json_encode(
+                array_values($modules),
+                JSON_THROW_ON_ERROR
+            ),
+            'added_modules' => json_encode(
+                array_values(array_diff($modules, $previous)),
+                JSON_THROW_ON_ERROR
+            ),
+            'removed_modules' => json_encode(
+                array_values(array_diff($previous, $modules)),
+                JSON_THROW_ON_ERROR
+            ),
+            'created_at' => now(),
+        ]);
+
+        config([
+            'organization.authorization_enabled' => true,
+            'academy-modules.enforcement_enabled' => true,
+            'academy-modules.legacy_unconfigured_enabled' => false,
+        ]);
+
+        $this->assertSame(
+            in_array('finance', $modules, true),
+            $runtime->enabled($organizationId, 'finance')
+        );
+    }
+
+    private function assertFinancialLifecycleRemovalBlocked(): void
+    {
+        $guard = app(
+            AcademyModuleFinancialProtection::class
+        );
+
+        try {
+            $guard->assertRemovalAllowed(
+                (int) $this->academy->id,
+                ['finance'],
+                []
+            );
+
+            $this->fail(
+                'Existing financial records must prevent removal.'
+            );
+        } catch (
+            ValidationException $exception
+        ) {
+            $this->assertNotEmpty($exception->errors());
+        }
+    }
+
+    public function test_financial_lifecycle_enabled_incoming_submission(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'finance', 'member_portal'],
+            (int) $fixture['owner']->id
+        );
+
+        $id = $this->submitProof($fixture)
+            ->assertOk()
+            ->json('submission_id');
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'organization_id' => $this->academy->id,
+                'status' => 'pending',
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->assertFinancialLifecycleRemovalBlocked();
+
+        $this->asReceiptOwner($fixture);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->reviewPayload($fixture, $id)
+        )->assertOk();
+
+        $this->assertDatabaseHas('academy_payments', [
+            'submission_id' => $id,
+            'amount_minor' => 2000,
+            'confirmed_by' => $fixture['owner']->id,
+        ]);
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture['invoice_id'],
+            'status' => 'partial',
+        ]);
+
+        $this->assertFinancialLifecycleRemovalBlocked();
+    }
+
+    public function test_financial_lifecycle_disabled_incoming_submission(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        // Deliberately simulate a disabled runtime configuration.
+        // The production configuration guard must not be bypassed
+        // outside this isolated test fixture.
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'member_portal'],
+            (int) $fixture['owner']->id
+        );
+
+        $before = Storage::disk('local')->allFiles();
+
+        $this->submitProof($fixture)->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_payment_submissions',
+            0
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->assertSame(
+            $before,
+            Storage::disk('local')->allFiles()
+        );
+
+        $this->assertDatabaseHas('academy_invoices', [
+            'id' => $fixture['invoice_id'],
+            'organization_id' => $this->academy->id,
+        ]);
+    }
+
+    public function test_financial_lifecycle_disabled_receipt_confirmation(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $id = $this->submitProof($fixture)
+            ->assertOk()
+            ->json('submission_id');
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'member_portal'],
+            (int) $fixture['owner']->id
+        );
+
+        $this->asReceiptOwner($fixture);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->reviewPayload($fixture, $id)
+        )->assertForbidden();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'status' => 'pending',
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->assertDatabaseCount(
+            'academy_payment_receipt_events',
+            1
+        );
+    }
+
+    public function test_financial_lifecycle_production_receipt_requires_verification(): void
+    {
+        [$fixture] = $this->proofDownloadFixture();
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'finance', 'member_portal'],
+            (int) $fixture[0]->id
+        );
+
+        $payload = $this->productionReviewPayload($fixture);
+
+        unset($payload['receipt_verified']);
+
+        $this->postJson(
+            route('academy.payments.review'),
+            $payload
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('receipt_verified');
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->post(
+            route('academy.payments.review'),
+            $this->productionReviewPayload($fixture)
+        )->assertRedirect(route('academy.payments.index'))
+            ->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('academy_payments', [
+            'submission_id' => $fixture[4],
+            'confirmed_by' => $fixture[0]->id,
+            'amount_minor' => 2000,
+        ]);
+
+        $this->assertFinancialLifecycleRemovalBlocked();
+    }
+
+    public function test_financial_lifecycle_other_owner_cannot_confirm(): void
+    {
+        [$fixture] = $this->proofDownloadFixture();
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'finance', 'member_portal'],
+            (int) $fixture[0]->id
+        );
+
+        $this->loginAs('owner');
+
+        $this->postJson(
+            route('academy.payments.review'),
+            $this->productionReviewPayload($fixture)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $fixture[4],
+                'status' => 'pending',
+            ]
+        );
+    }
+
+    public function test_financial_lifecycle_disabled_production_workspace(): void
+    {
+        [$fixture] = $this->proofDownloadFixture();
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'membership', 'member_portal'],
+            (int) $fixture[0]->id
+        );
+
+        $this->get(
+            route('academy.payments.index')
+        )->assertForbidden();
+
+        $this->postJson(
+            route('academy.payments.review'),
+            $this->productionReviewPayload($fixture)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $fixture[4],
+                'status' => 'pending',
+            ]
+        );
+    }
+
+    private function enableIncomingSettlementAcceptance(
+        array $fixture,
+        bool $integrationEnabled = true
+    ): void {
+        $this->assertTrue(app()->environment('testing'));
+
+        $this->assertSame(
+            'sqlite',
+            DB::connection()->getDriverName()
+        );
+
+        $this->assertSame(
+            ':memory:',
+            DB::connection()->getDatabaseName()
+        );
+
+        $this->configureFinancialLifecycleModules(
+            ['students', 'coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => $integrationEnabled,
+        ]);
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(
+                AcademySettlementAccessPolicy::class
+            )->mode(
+                (int) $this->academy->id,
+                'finance'
+            )
+        );
+
+        $this->assertFalse(
+            app(
+                AcademyModuleRuntime::class
+            )->enabled(
+                (int) $this->academy->id,
+                'finance'
+            )
+        );
+    }
+
+    private function incomingSettlementPending(
+        array $fixture,
+        array $overrides = []
+    ): int {
+        $id = (int) $this->submitProof(
+            $fixture,
+            $overrides
+        )->assertOk()->json('submission_id');
+
+        $this->assertGreaterThan(0, $id);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'organization_id' => $this->academy->id,
+                'invoice_id' => $fixture['invoice_id'],
+                'submitted_by' => $fixture['payer']->id,
+                'recipient_user_id' => $fixture['owner']->id,
+                'status' => 'pending',
+            ]
+        );
+
+        return $id;
+    }
+
+    private function incomingSettlementConfirm(
+        array $fixture,
+        int $submissionId,
+        array $overrides = []
+    ) {
+        $this->asReceiptOwner($fixture);
+
+        return $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->reviewPayload(
+                $fixture,
+                $submissionId,
+                $overrides
+            )
+        );
+    }
+
+    public function test_incoming_settlement_acceptance_existing_invoice(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $submission = DB::table('academy_payment_submissions')
+            ->find($id);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertDatabaseCount('academy_invoices', 1);
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+    }
+
+    public function test_incoming_settlement_acceptance_pending_receipt(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'submission_id' => $id,
+                'amount_minor' => 2000,
+                'confirmed_by' => $fixture['owner']->id,
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_invoices',
+            [
+                'id' => $fixture['invoice_id'],
+                'status' => 'partial',
+            ]
+        );
+
+        $this->assertDatabaseCount(
+            'academy_payment_allocations',
+            1
+        );
+    }
+
+    public function test_incoming_settlement_acceptance_full_invoice(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $first = $this->incomingSettlementPending($fixture);
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $first
+        )->assertOk();
+
+        $second = $this->incomingSettlementPending(
+            $fixture,
+            ['amount' => 16000]
+        );
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $second,
+            ['actual_amount' => 16000]
+        )->assertOk();
+
+        $this->assertNotSame($first, $second);
+
+        $this->assertDatabaseHas(
+            'academy_invoices',
+            [
+                'id' => $fixture['invoice_id'],
+                'status' => 'paid',
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 2);
+        $this->assertDatabaseCount('academy_payment_allocations', 2);
+
+        $this->assertSame(
+            18000,
+            (int) DB::table('academy_payments')
+                ->where('organization_id', $this->academy->id)
+                ->sum('amount_minor')
+        );
+
+        $this->submitProof($fixture)->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_payment_submissions',
+            2
+        );
+
+        $this->assertDatabaseCount('academy_payments', 2);
+    }
+
+    public function test_incoming_settlement_acceptance_unrelated_payer_denied(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $other = User::factory()->create([
+            'is_active' => true,
+            'must_change_password' => false,
+        ]);
+
+        $this->actingAs($other)->post(
+            '/__tests/payment-submit',
+            $this->submitPayload($fixture),
+            ['Accept' => 'application/json']
+        )->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_payment_submissions',
+            0
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->incomingSettlementPending($fixture);
+    }
+
+    public function test_incoming_settlement_acceptance_revoked_grant_denied(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        DB::table('academy_payment_authorizations')
+            ->where('id', $fixture['authorization_id'])
+            ->update([
+                'is_active' => false,
+                'revoked_at_utc' => now(),
+            ]);
+
+        $before = Storage::disk('local')->allFiles();
+
+        $this->submitProof($fixture)->assertForbidden();
+
+        $this->assertDatabaseCount(
+            'academy_payment_submissions',
+            0
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->assertSame(
+            $before,
+            Storage::disk('local')->allFiles()
+        );
+    }
+
+    public function test_incoming_settlement_acceptance_payer_cannot_confirm(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $this->actingAs($fixture['payer']);
+
+        $this->postJson(
+            '/__tests/payment-receipt/confirm',
+            $this->reviewPayload($fixture, $id)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'status' => 'pending',
+            ]
+        );
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertOk();
+    }
+
+    public function test_incoming_settlement_acceptance_duplicate_pending(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $this->incomingSettlementPending($fixture);
+
+        $this->submitProof($fixture)->assertUnprocessable();
+
+        $this->assertDatabaseCount(
+            'academy_payment_submissions',
+            1
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->assertCount(
+            1,
+            Storage::disk('local')->allFiles('payment-proofs')
+        );
+    }
+
+    public function test_incoming_settlement_acceptance_confirmed_replay(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertOk();
+
+        $before = DB::table('academy_payments')
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertForbidden();
+
+        $this->assertSame(
+            $before,
+            DB::table('academy_payments')
+                ->orderBy('id')
+                ->get()
+                ->toJson()
+        );
+
+        $this->assertDatabaseCount('academy_payments', 1);
+        $this->assertDatabaseCount('academy_payment_allocations', 1);
+    }
+
+    public function test_incoming_settlement_acceptance_report_issue(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $this->asReceiptOwner($fixture);
+
+        $this->postJson(
+            '/__tests/payment-receipt/issue',
+            $this->reviewPayload(
+                $fixture,
+                $id,
+                [
+                    'actual_amount' => 1200,
+                    'issue_code' => 'wrong_amount',
+                    'remarks' => 'Actual bank receipt is RM12.',
+                ]
+            )
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $id,
+                'status' => 'disputed',
+                'actual_received_minor' => 1200,
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->assertDatabaseHas(
+            'academy_invoices',
+            [
+                'id' => $fixture['invoice_id'],
+                'status' => 'issued',
+            ]
+        );
+    }
+
+    public function test_incoming_settlement_acceptance_default_flag(): void
+    {
+        $fixture = $this->submissionFixture();
+
+        $id = $this->incomingSettlementPending($fixture);
+
+        $this->enableIncomingSettlementAcceptance(
+            $fixture,
+            false
+        );
+
+        $this->submitProof($fixture)->assertForbidden();
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $this->incomingSettlementConfirm(
+            $fixture,
+            $id
+        )->assertOk();
+
+        $this->assertDatabaseCount('academy_payments', 1);
+
+        $this->assertFinancialLifecycleRemovalBlocked();
+    }
+
+    private function settlementDisputedIncoming(): array
+    {
+        $fixture = $this->incomingReconciliationFixture();
+
+        $this->enableIncomingSettlementAcceptance($fixture);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $fixture['submission_id'],
+                'status' => 'disputed',
+                'actual_received_minor' => 1200,
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        return $fixture;
+    }
+
+    public function test_settlement_reconciliation_incoming_actual_receipt(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $this->academy->id,
+                'submission_id' => $f['submission_id'],
+                'amount_minor' => 1200,
+                'confirmed_by' => $f['owner']->id,
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $f['submission_id'],
+                'status' => 'confirmed',
+                'amount_minor' => 2000,
+                'actual_received_minor' => 1200,
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payment_receipt_events',
+            [
+                'submission_id' => $f['submission_id'],
+                'previous_status' => 'disputed',
+                'new_status' => 'confirmed',
+                'actual_received_minor' => 1200,
+            ]
+        );
+
+        $this->assertDatabaseCount(
+            'academy_payment_allocations',
+            1
+        );
+
+        $this->assertSame(
+            1200,
+            (int) DB::table('academy_payment_allocations')
+                ->sum('amount_minor')
+        );
+    }
+
+    public function test_settlement_reconciliation_incoming_final_acknowledgement(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        $this->incomingReconciliationRequest($f, [
+            'final_settlement_verified' => false,
+        ])->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+        $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $this->assertDatabaseCount('academy_payments', 1);
+    }
+
+    public function test_settlement_reconciliation_incoming_amount_integrity(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        foreach ([1000, 1500, 2000] as $amount) {
+            $this->incomingReconciliationRequest($f, [
+                'actual_amount' => $amount,
+            ])->assertUnprocessable();
+
+            $this->assertDatabaseCount('academy_payments', 0);
+            $this->assertDatabaseCount('academy_payment_allocations', 0);
+
+            $this->assertDatabaseHas(
+                'academy_payment_submissions',
+                [
+                    'id' => $f['submission_id'],
+                    'status' => 'disputed',
+                    'actual_received_minor' => 1200,
+                ]
+            );
+        }
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $this->assertSame(
+            1200,
+            (int) DB::table('academy_payments')
+                ->sum('amount_minor')
+        );
+    }
+
+    public function test_settlement_reconciliation_incoming_tampered_proof(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        $path = DB::table('academy_payment_submissions')
+            ->where('id', $f['submission_id'])
+            ->value('proof_path');
+
+        $this->assertNotEmpty($path);
+
+        $original = Storage::disk('local')->get($path);
+
+        Storage::disk('local')->put(
+            $path,
+            'Tampered settlement proof'
+        );
+
+        $this->incomingReconciliationRequest($f)
+            ->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        Storage::disk('local')->put($path, $original);
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $this->assertDatabaseCount('academy_payments', 1);
+    }
+
+    public function test_settlement_reconciliation_incoming_replay(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $before = DB::table('academy_payments')
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+
+        $this->incomingReconciliationRequest($f)
+            ->assertForbidden();
+
+        $this->assertSame(
+            $before,
+            DB::table('academy_payments')
+                ->orderBy('id')
+                ->get()
+                ->toJson()
+        );
+
+        $this->assertDatabaseCount('academy_payments', 1);
+        $this->assertDatabaseCount('academy_payment_allocations', 1);
+    }
+
+    public function test_settlement_reconciliation_incoming_wrong_proof_replacement(): void
+    {
+        $f = $this->submissionFixture();
+
+        $this->enableIncomingSettlementAcceptance($f);
+
+        $old = $this->incomingSettlementPending($f);
+
+        $this->asReceiptOwner($f);
+
+        $this->postJson(
+            '/__tests/payment-receipt/issue',
+            $this->reviewPayload($f, $old, [
+                'actual_amount' => 0,
+                'issue_code' => 'wrong_proof',
+                'remarks' => 'Please replace incorrect proof.',
+            ])
+        )->assertOk();
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $new = $this->incomingSettlementPending($f, [
+            'previous_submission_id' => $old,
+        ]);
+
+        $this->assertNotSame($old, $new);
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $new,
+                'previous_submission_id' => $old,
+                'status' => 'pending',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $old,
+                'status' => 'disputed',
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->incomingSettlementConfirm($f, $new)
+            ->assertOk();
+
+        $this->assertDatabaseCount('academy_payments', 1);
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'submission_id' => $new,
+                'amount_minor' => 2000,
+            ]
+        );
+
+        $this->assertDatabaseMissing(
+            'academy_payments',
+            ['submission_id' => $old]
+        );
+
+        $this->assertCount(
+            2,
+            Storage::disk('local')->allFiles('payment-proofs')
+        );
+    }
+
+    public function test_settlement_reconciliation_incoming_remaining_balance(): void
+    {
+        $f = $this->settlementDisputedIncoming();
+
+        $this->incomingReconciliationRequest($f)
+            ->assertSuccessful();
+
+        $next = $this->incomingSettlementPending($f, [
+            'amount' => 16800,
+        ]);
+
+        $this->incomingSettlementConfirm($f, $next, [
+            'actual_amount' => 16800,
+        ])->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_invoices',
+            [
+                'id' => $f['invoice_id'],
+                'status' => 'paid',
+            ]
+        );
+
+        $this->assertDatabaseCount('academy_payments', 2);
+        $this->assertDatabaseCount('academy_payment_allocations', 2);
+
+        $this->assertSame(
+            18000,
+            (int) DB::table('academy_payments')
+                ->sum('amount_minor')
+        );
+
+        $this->assertSame(
+            18000,
+            (int) DB::table('academy_payment_allocations')
+                ->sum('amount_minor')
+        );
+    }
+
+    private function settlementRetryIncomingFixture(): array
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $this->configureFinancialLifecycleModules(
+            [],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode((int) $this->academy->id, 'finance')
+        );
+
+        Route::middleware([
+            'web',
+            'auth',
+        ])->post(
+            '/__tests/settlement-retry-incoming',
+            function (Request $request) {
+                try {
+                    $id = app(
+                        AcademyPaymentRetryAuthorizationService::class
+                    )->change(
+                        request: $request,
+                        direction: 'incoming',
+                        organizationId: (int) $request->input('organization_id'),
+                        submissionId: (int) $request->input('submission_id'),
+                        operation: (string) $request->input('operation'),
+                        authorizationId: $request->filled('authorization_id')
+                            ? (int) $request->input('authorization_id')
+                            : null,
+                        resolution: $request->input('resolution'),
+                        reason: $request->input('reason'),
+                        finalTransferVerified: $request->boolean('final_transfer_verified'),
+                        maximumMinor: $request->filled('maximum_amount')
+                            ? app(AcademyBillingPeriod::class)
+                                ->minor($request->input('maximum_amount'))
+                            : null,
+                        validHours: (int) $request->input('valid_hours', 24)
+                    );
+                } catch (\DomainException|\InvalidArgumentException $exception) {
+                    throw ValidationException::withMessages([
+                        'retry_authorization' => $exception->getMessage(),
+                    ]);
+                }
+
+                return response()->json([
+                    'authorization_id' => $id,
+                ]);
+            }
+        );
+
+        $this->asReceiptOwner($f);
+
+        return $f;
+    }
+
+    public function test_settlement_retry_incoming_issue_revoke(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $payload = $this->retryAuthorizationPayload($f);
+
+        $id = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $payload
+        )->assertOk()->json('authorization_id');
+
+        $this->assertDatabaseHas('academy_incoming_retry_authorizations', [
+            'id' => $id,
+            'organization_id' => $this->academy->id,
+            'submission_id' => $f['submission_id'],
+            'authorized_by' => $f['owner']->id,
+            'maximum_minor' => 2000,
+            'consumed_at_utc' => null,
+            'revoked_at_utc' => null,
+        ]);
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            array_replace($payload, [
+                'operation' => 'revoke',
+                'authorization_id' => $id,
+            ])
+        )->assertOk();
+
+        $this->assertNotNull(
+            DB::table('academy_incoming_retry_authorizations')
+                ->where('id', $id)
+                ->value('revoked_at_utc')
+        );
+
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_settlement_retry_incoming_duplicate_denied(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $payload = $this->retryAuthorizationPayload($f);
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $payload
+        )->assertOk();
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $payload
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_incoming_retry_authorizations', 1);
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_settlement_retry_incoming_payer_denied(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $this->actingAs($f['payer']);
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f)
+        )->assertForbidden();
+
+        $this->assertDatabaseCount('academy_incoming_retry_authorizations', 0);
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_settlement_retry_incoming_verification_required(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f, [
+                'final_transfer_verified' => false,
+            ])
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_incoming_retry_authorizations', 0);
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_settlement_retry_incoming_positive_receipt_denied(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        DB::table('academy_payment_submissions')
+            ->where('organization_id', $this->academy->id)
+            ->where('id', $f['submission_id'])
+            ->update([
+                'actual_received_minor' => 100,
+                'issue_code' => 'wrong_amount',
+            ]);
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f)
+        )->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_incoming_retry_authorizations', 0);
+        $this->assertDatabaseCount('academy_payments', 0);
+    }
+
+    public function test_settlement_replacement_incoming_consumes_authorization(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $response = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $grant = AcademyIncomingRetryAuthorization::findOrFail(
+            $response->json('authorization_id')
+        );
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertSuccessful();
+
+        $grant->refresh();
+
+        $this->assertNotNull($grant->consumed_at_utc);
+        $this->assertNotNull($grant->replacement_submission_id);
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $grant->replacement_submission_id,
+            'previous_submission_id' => $f['submission_id'],
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('academy_payment_submissions', 2);
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payment_submissions', 2);
+    }
+
+    public function test_settlement_replacement_incoming_rejects_excess_amount(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $response = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f, [
+                'maximum_amount' => '10.00',
+            ])
+        )->assertOk();
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertUnprocessable();
+
+        $grant = AcademyIncomingRetryAuthorization::findOrFail(
+            $response->json('authorization_id')
+        );
+
+        $this->assertNull($grant->consumed_at_utc);
+        $this->assertDatabaseCount('academy_payment_submissions', 1);
+    }
+
+    public function test_settlement_replacement_incoming_rejects_revoked_authorization(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+        $payload = $this->retryAuthorizationPayload($f);
+
+        $response = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $payload
+        )->assertOk();
+
+        $id = $response->json('authorization_id');
+
+        $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            array_replace($payload, [
+                'operation' => 'revoke',
+                'authorization_id' => $id,
+            ])
+        )->assertOk();
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertUnprocessable();
+
+        $this->assertNull(
+            AcademyIncomingRetryAuthorization::findOrFail($id)
+                ->consumed_at_utc
+        );
+
+        $this->assertDatabaseCount('academy_payment_submissions', 1);
+    }
+
+    public function test_settlement_replacement_incoming_rejects_expired_authorization(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $response = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f, [
+                'valid_hours' => 1,
+            ])
+        )->assertOk();
+
+        $grant = AcademyIncomingRetryAuthorization::findOrFail(
+            $response->json('authorization_id')
+        );
+
+        $this->assertNull($grant->consumed_at_utc);
+
+        $this->travel(2)->hours();
+
+        try {
+            $this->submitProof($f, [
+                'previous_submission_id' => $f['submission_id'],
+            ])->assertUnprocessable();
+
+            $grant->refresh();
+
+            $this->assertNull($grant->consumed_at_utc);
+            $this->assertNull($grant->replacement_submission_id);
+            $this->assertNull($grant->revoked_at_utc);
+
+            $this->assertDatabaseCount('academy_payment_submissions', 1);
+            $this->assertDatabaseCount('academy_payments', 0);
+
+            $this->assertDatabaseHas('academy_payment_submissions', [
+                'id' => $f['submission_id'],
+                'status' => 'disputed',
+                'actual_received_minor' => 0,
+                'issue_code' => 'not_received',
+            ]);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    public function test_settlement_replacement_incoming_final_receipt(): void
+    {
+        $f = $this->settlementRetryIncomingFixture();
+
+        $response = $this->postJson(
+            '/__tests/settlement-retry-incoming',
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $grant = AcademyIncomingRetryAuthorization::findOrFail(
+            $response->json('authorization_id')
+        );
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertSuccessful();
+
+        $grant->refresh();
+
+        $this->assertNotNull($grant->consumed_at_utc);
+        $this->assertNotNull($grant->replacement_submission_id);
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $grant->replacement_submission_id,
+            'previous_submission_id' => $f['submission_id'],
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseCount('academy_payment_submissions', 2);
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->submitProof($f, [
+            'previous_submission_id' => $f['submission_id'],
+        ])->assertUnprocessable();
+
+        $this->assertDatabaseCount('academy_payment_submissions', 2);
+
+        $originalId = (int) $f['submission_id'];
+
+        $replacementRow = DB::table('academy_payment_submissions')
+            ->where('organization_id', $this->academy->id)
+            ->where('previous_submission_id', $originalId)
+            ->where('status', 'pending')
+            ->sole();
+
+        $replacementId = (int) $replacementRow->id;
+        $amount = (int) $replacementRow->amount_minor;
+
+        $this->assertGreaterThan(0, $amount);
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $this->incomingSettlementConfirm($f, $replacementId, [
+            'actual_amount' => $amount,
+        ])->assertOk();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $replacementId,
+            'organization_id' => $this->academy->id,
+            'status' => 'confirmed',
+        ]);
+
+        $this->assertDatabaseHas('academy_payments', [
+            'organization_id' => $this->academy->id,
+            'submission_id' => $replacementId,
+            'amount_minor' => $amount,
+            'confirmed_by' => $f['owner']->id,
+        ]);
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $originalId,
+        ]);
+
+        $this->assertDatabaseCount('academy_payments', 1);
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $originalId,
+            'status' => 'disputed',
+        ]);
+
+        $this->assertDatabaseCount(
+            'academy_payment_allocations',
+            1
+        );
+
+        $this->assertSame(
+            $amount,
+            (int) DB::table('academy_payment_allocations')
+                ->sum('amount_minor')
+        );
+
+        $before = DB::table('academy_payments')
+            ->orderBy('id')
+            ->get()
+            ->toJson();
+
+        $this->incomingSettlementConfirm($f, $replacementId, [
+            'actual_amount' => $amount,
+        ])->assertForbidden();
+
+        $this->assertSame(
+            $before,
+            DB::table('academy_payments')
+                ->orderBy('id')
+                ->get()
+                ->toJson()
+        );
+
+        $this->assertDatabaseCount('academy_payments', 1);
+
+    }
+
+    public function test_settlement_incoming_atomic_retry_consumption_failure_rolls_back(): void
+    {
+        $injected = false;
+        $snapshot = null;
+
+        AcademyIncomingRetryAuthorization::updating(
+            function ($authorization) use (
+                &$injected,
+                &$snapshot
+            ): never {
+                $this->assertTrue(
+                    $authorization->isDirty('consumed_at_utc')
+                );
+
+                $this->assertNotNull(
+                    $authorization->replacement_submission_id
+                );
+
+                $original = DB::table(
+                    'academy_payment_submissions'
+                )->where(
+                    'organization_id',
+                    $authorization->organization_id
+                )->where(
+                    'id',
+                    $authorization->submission_id
+                )->first();
+
+                $this->assertNotNull($original);
+                $this->assertSame('disputed', $original->status);
+
+                $replacement = DB::table(
+                    'academy_payment_submissions'
+                )->where(
+                    'organization_id',
+                    $authorization->organization_id
+                )->where(
+                    'id',
+                    $authorization->replacement_submission_id
+                )->first();
+
+                $this->assertNotNull($replacement);
+                $this->assertNotSame(
+                    $original->proof_path,
+                    $replacement->proof_path
+                );
+
+                Storage::disk('local')
+                    ->assertExists($replacement->proof_path);
+
+                $snapshot = [
+                    'replacement_proof_path' => $replacement->proof_path,
+                    'authorization_id' => $authorization->id,
+                    'organization_id' => $authorization->organization_id,
+                    'original_id' => $original->id,
+                    'replacement_id' => $authorization->replacement_submission_id,
+                    'proof_path' => $original->proof_path,
+                    'proof_hash' => hash(
+                        'sha256',
+                        Storage::disk('local')
+                            ->get($original->proof_path)
+                    ),
+                ];
+
+                $injected = true;
+
+                throw new \DomainException(
+                    'Simulated atomic retry consumption failure.'
+                );
+            }
+        );
+
+        $this->withoutExceptionHandling();
+
+        $failure = null;
+
+        try {
+            $this->test_settlement_replacement_incoming_consumes_authorization();
+        } catch (\Throwable $exception) {
+            $failure = $exception;
+        }
+
+        $this->assertTrue(
+            $injected,
+            'The retry consumption failure was not reached.'
+        );
+
+        $this->assertNotNull($failure);
+        $this->assertNotNull($snapshot);
+
+        $grant = AcademyIncomingRetryAuthorization::findOrFail(
+            $snapshot['authorization_id']
+        );
+
+        $this->assertNull($grant->consumed_at_utc);
+        $this->assertNull($grant->replacement_submission_id);
+        $this->assertNull($grant->revoked_at_utc);
+
+        $this->assertDatabaseMissing('academy_payment_submissions', [
+            'id' => $snapshot['replacement_id'],
+            'organization_id' => $snapshot['organization_id'],
+        ]);
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $snapshot['original_id'],
+            'organization_id' => $snapshot['organization_id'],
+            'status' => 'disputed',
+            'actual_received_minor' => 0,
+            'issue_code' => 'not_received',
+        ]);
+
+        $this->assertDatabaseMissing('academy_payment_receipt_events', [
+            'submission_id' => $snapshot['replacement_id'],
+            'organization_id' => $snapshot['organization_id'],
+        ]);
+
+        $this->assertDatabaseCount('academy_payments', 0);
+
+        $disk = Storage::disk('local');
+
+        $disk->assertExists($snapshot['proof_path']);
+
+        $disk->assertMissing(
+            $snapshot['replacement_proof_path']
+        );
+
+        $this->assertSame(
+            [$snapshot['proof_path']],
+            array_values(
+                $disk->allFiles(
+                    'payment-proofs/'.$snapshot['organization_id']
+                )
+            )
+        );
+
+        $this->assertSame(
+            $snapshot['proof_hash'],
+            hash('sha256', $disk->get($snapshot['proof_path']))
+        );
+
+        $this->assertSame(
+            0,
+            DB::transactionLevel()
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payment_submissions')
+                ->where(
+                    'organization_id',
+                    $snapshot['organization_id']
+                )->count()
+        );
+    }
+
+    public function test_reserved_completion_incoming_acceptance_and_rollback(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        Storage::fake('local');
+
+        $lifecycle = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $submissionTable = 'academy_payment_submissions';
+        $paymentTable = 'academy_payments';
+
+        $reservationId = (int) $reservation->id;
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        $proof = app(
+            AcademyPaymentProofStorage::class
+        )->store(
+            $organizationId,
+            UploadedFile::fake()
+                ->image('reserved-transfer.png')
+        );
+
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+        $beforeSource = (array) $sourceQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $createReplacement = function (
+            array $overrides = []
+        ) use (
+            $lifecycle,
+            $reservationId,
+            $organizationId,
+            $submissionId,
+            $payerId,
+            $recipientId,
+            $bankId,
+            $reservation,
+            $source,
+            $snapshot,
+            $proof
+        ): int {
+            $lifecycle->requireReservedProofLocked(
+                'incoming',
+                $organizationId,
+                $reservationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $reservation->currency,
+                (int) $reservation->amount_minor
+            );
+
+            $replacement = new AcademyPaymentSubmission;
+
+            $replacement->forceFill(array_merge([
+                'organization_id' => $organizationId,
+                'invoice_id' => $source->invoice_id,
+                'payment_authorization_id' => $source->payment_authorization_id,
+                'submitted_by' => $payerId,
+                'recipient_user_id' => $recipientId,
+                'receiving_bank_account_id' => $bankId,
+                'previous_submission_id' => $submissionId,
+                'currency' => $reservation->currency,
+                'amount_minor' => (int) $reservation->amount_minor,
+                'transferred_on' => $source->transferred_on,
+                'transfer_reference' => 'RESERVED-'.Str::random(20),
+                'proof_path' => $proof['proof_path'],
+                'proof_sha256' => $proof['proof_sha256'],
+                'bank_account_snapshot' => [
+                    'bank_name' => $snapshot['bank_name'],
+                    'account_holder' => $snapshot['account_holder'],
+                    'account_number' => $snapshot['account_number'],
+                ],
+                'status' => 'pending',
+            ], $overrides))->saveOrFail();
+
+            return (int) $replacement->id;
+        };
+
+        $complete = fn (
+            int $replacementId,
+            int $actorId,
+            int $tenantId
+        ) => $lifecycle->completeReservedProofLocked(
+            'incoming',
+            $tenantId,
+            $reservationId,
+            $submissionId,
+            $replacementId,
+            $actorId
+        );
+
+        $assertUnchanged = function () use (
+            $reservationQuery,
+            $authorizationQuery,
+            $sourceQuery,
+            $replacementQuery,
+            $beforeReservation,
+            $beforeAuthorization,
+            $beforeSource,
+            $paymentTable,
+            $organizationId,
+            $ledgerCount
+        ): void {
+            $this->assertSame(
+                $beforeReservation,
+                (array) $reservationQuery->sole()
+            );
+
+            $this->assertSame(
+                $beforeAuthorization,
+                (array) $authorizationQuery->sole()
+            );
+
+            $this->assertSame(
+                $beforeSource,
+                (array) $sourceQuery->sole()
+            );
+
+            $this->assertSame(0, $replacementQuery->count());
+
+            $this->assertSame(
+                $ledgerCount,
+                DB::table($paymentTable)
+                    ->where('organization_id', $organizationId)
+                    ->count()
+            );
+
+            $this->assertSame(0, DB::transactionLevel());
+        };
+
+        $assertDenied = function (
+            callable $operation
+        ) use ($assertUnchanged): void {
+            try {
+                DB::transaction($operation, 1);
+
+                $this->fail(
+                    'Invalid reserved completion was accepted.'
+                );
+            } catch (\DomainException) {
+                $assertUnchanged();
+            }
+        };
+
+        // Wrong payer.
+        $assertDenied(function () use (
+            $createReplacement,
+            $complete,
+            $recipientId,
+            $organizationId
+        ): void {
+            $complete(
+                $createReplacement(),
+                $recipientId,
+                $organizationId
+            );
+        });
+
+        // Wrong tenant.
+        $assertDenied(function () use (
+            $createReplacement,
+            $complete,
+            $payerId
+        ): void {
+            $complete(
+                $createReplacement(),
+                $payerId,
+                PHP_INT_MAX
+            );
+        });
+
+        // Amount differs from the reserved amount.
+        $assertDenied(function () use (
+            $createReplacement,
+            $complete,
+            $reservation,
+            $payerId,
+            $organizationId
+        ): void {
+            $complete(
+                $createReplacement([
+                    'amount_minor' => (int) $reservation->amount_minor + 1,
+                ]),
+                $payerId,
+                $organizationId
+            );
+        });
+
+        // Bank snapshot differs from the reserved account.
+        $assertDenied(function () use (
+            $createReplacement,
+            $complete,
+            $snapshot,
+            $payerId,
+            $organizationId
+        ): void {
+            $complete(
+                $createReplacement([
+                    'bank_account_snapshot' => [
+                        'bank_name' => $snapshot['bank_name'],
+                        'account_holder' => $snapshot['account_holder'],
+                        'account_number' => 'INVALID-SNAPSHOT',
+                    ],
+                ]),
+                $payerId,
+                $organizationId
+            );
+        });
+
+        // Incorrect proof hash.
+        $assertDenied(function () use (
+            $createReplacement,
+            $complete,
+            $payerId,
+            $organizationId
+        ): void {
+            $complete(
+                $createReplacement([
+                    'proof_sha256' => str_repeat('0', 64),
+                ]),
+                $payerId,
+                $organizationId
+            );
+        });
+
+        // Simulate a failure after both lifecycle writes.
+        try {
+            DB::transaction(function () use (
+                $createReplacement,
+                $complete,
+                $payerId,
+                $organizationId,
+                $reservationQuery,
+                $authorizationQuery
+            ): void {
+                $replacementId = $createReplacement();
+
+                $complete(
+                    $replacementId,
+                    $payerId,
+                    $organizationId
+                );
+
+                $this->assertSame(
+                    'proof_submitted',
+                    $reservationQuery->value('status')
+                );
+
+                $this->assertNotNull(
+                    $authorizationQuery->value('consumed_at_utc')
+                );
+
+                throw new \RuntimeException(
+                    'Reserved completion rollback simulation.'
+                );
+            }, 1);
+
+            $this->fail('Expected transaction failure.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'Reserved completion rollback simulation.',
+                $exception->getMessage()
+            );
+        }
+
+        $assertUnchanged();
+
+        // Retry the same evidence without another bank transfer.
+        $replacementId = DB::transaction(function () use (
+            $createReplacement,
+            $complete,
+            $payerId,
+            $organizationId
+        ): int {
+            $replacementId = $createReplacement();
+
+            $complete(
+                $replacementId,
+                $payerId,
+                $organizationId
+            );
+
+            return $replacementId;
+        }, 1);
+
+        $closed = $reservationQuery->sole();
+        $consumed = $authorizationQuery->sole();
+
+        $this->assertSame('proof_submitted', $closed->status);
+        $this->assertSame($payerId, (int) $closed->closed_by);
+        $this->assertNotNull($closed->closed_at_utc);
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $closed->bank_snapshot
+        );
+
+        $this->assertNotNull($consumed->consumed_at_utc);
+
+        $this->assertSame(
+            $replacementId,
+            (int) $consumed->replacement_submission_id
+        );
+
+        $this->assertSame(
+            'pending',
+            $replacementQuery->sole()->status
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $closedSnapshot = (array) $reservationQuery->sole();
+        $consumedSnapshot = (array) $authorizationQuery->sole();
+
+        // Closed reservations cannot be consumed twice.
+        try {
+            DB::transaction(
+                fn () => $complete(
+                    $replacementId,
+                    $payerId,
+                    $organizationId
+                )
+            );
+
+            $this->fail('Reservation replay was accepted.');
+        } catch (\DomainException) {
+            $this->assertSame(
+                $closedSnapshot,
+                (array) $reservationQuery->sole()
+            );
+
+            $this->assertSame(
+                $consumedSnapshot,
+                (array) $authorizationQuery->sole()
+            );
+        }
+
+        $this->assertSame(1, $replacementQuery->count());
+        $this->assertSame(0, DB::transactionLevel());
+
+        Storage::disk('local')
+            ->assertExists($proof['proof_path']);
+
+    }
+
+    public function test_reserved_submission_incoming_acceptance_and_cleanup(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $assertUnchanged = function () use (
+            $reservationQuery,
+            $authorizationQuery,
+            $sourceQuery,
+            $replacementQuery,
+            $beforeReservation,
+            $beforeAuthorization,
+            $beforeSource,
+            $beforeFiles,
+            $disk,
+            $source,
+            $originalHash,
+            $paymentTable,
+            $eventTable,
+            $organizationId,
+            $ledgerCount,
+            $eventCount
+        ): void {
+            $this->assertSame(
+                $beforeReservation,
+                (array) $reservationQuery->sole()
+            );
+
+            $this->assertSame(
+                $beforeAuthorization,
+                (array) $authorizationQuery->sole()
+            );
+
+            $this->assertSame(
+                $beforeSource,
+                (array) $sourceQuery->sole()
+            );
+
+            $this->assertSame(0, $replacementQuery->count());
+
+            $this->assertSame(
+                $ledgerCount,
+                DB::table($paymentTable)
+                    ->where('organization_id', $organizationId)
+                    ->count()
+            );
+
+            $this->assertSame(
+                $eventCount,
+                DB::table($eventTable)
+                    ->where('organization_id', $organizationId)
+                    ->count()
+            );
+
+            $files = $disk->allFiles();
+            sort($files);
+
+            $this->assertSame($beforeFiles, $files);
+
+            $this->assertSame(
+                $originalHash,
+                hash('sha256', $disk->get($source->proof_path))
+            );
+
+            $this->assertSame(0, DB::transactionLevel());
+        };
+
+        // Wrong amount must not consume the reservation.
+        $send([
+            'amount_minor' => (int) $reservation->amount_minor + 1,
+        ])->assertStatus(422);
+
+        $assertUnchanged();
+
+        // Unknown reservation must not bypass ordinary protection.
+        $send([
+            'reservation_id' => PHP_INT_MAX,
+        ])->assertStatus(422);
+
+        $assertUnchanged();
+
+        // Reserved submission is unavailable when integration is off.
+        config([
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        $send()->assertForbidden();
+
+        $assertUnchanged();
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        // Inject a failure at reservation closure, after the
+        // replacement proof and authorization consumption.
+        $armed = true;
+        $injected = false;
+        $failedPath = null;
+
+        AcademyIncomingRetryTransferReservation::updating(
+            function ($record) use (
+                &$armed,
+                &$injected,
+                &$failedPath,
+                $reservationId,
+                $authorizationQuery,
+                $replacementQuery,
+                $disk
+            ): void {
+                if (
+                    ! $armed
+                    || (int) $record->id !== $reservationId
+                    || $record->status !== 'proof_submitted'
+                ) {
+                    return;
+                }
+
+                $this->assertNotNull(
+                    $authorizationQuery->value('consumed_at_utc')
+                );
+
+                $replacement = $replacementQuery->sole();
+
+                $failedPath = $replacement->proof_path;
+
+                $this->assertTrue($disk->exists($failedPath));
+
+                $injected = true;
+
+                throw new \RuntimeException(
+                    'Reserved submission atomic failure.'
+                );
+            }
+        );
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $send();
+
+            $this->fail('Expected reserved submission failure.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'Reserved submission atomic failure.',
+                $exception->getMessage()
+            );
+        } finally {
+            $armed = false;
+            $this->withExceptionHandling();
+        }
+
+        $this->assertTrue($injected);
+        $this->assertNotNull($failedPath);
+
+        $disk->assertMissing($failedPath);
+
+        $assertUnchanged();
+
+        // Retry uploading evidence without another transfer.
+        $response = $send()->assertCreated();
+
+        $replacementId = (int) $response->json('id');
+
+        $this->assertGreaterThan(0, $replacementId);
+
+        $replacement = $replacementQuery->sole();
+
+        $this->assertSame(
+            $replacementId,
+            (int) $replacement->id
+        );
+
+        $this->assertSame('pending', $replacement->status);
+
+        $this->assertSame(
+            (int) $reservation->amount_minor,
+            (int) $replacement->amount_minor
+        );
+
+        $this->assertSame(
+            $payerId,
+            (int) $replacement->submitted_by
+        );
+
+        $this->assertSame(
+            $recipientId,
+            (int) $replacement->recipient_user_id
+        );
+
+        $this->assertSame(
+            $bankId,
+            (int) $replacement->receiving_bank_account_id
+        );
+
+        $closed = $reservationQuery->sole();
+        $consumed = $authorizationQuery->sole();
+
+        $this->assertSame('proof_submitted', $closed->status);
+
+        $this->assertSame(
+            $payerId,
+            (int) $closed->closed_by
+        );
+
+        $this->assertNotNull($closed->closed_at_utc);
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $closed->bank_snapshot
+        );
+
+        $this->assertNotNull($consumed->consumed_at_utc);
+
+        $this->assertSame(
+            $replacementId,
+            (int) $consumed->replacement_submission_id
+        );
+
+        $model = AcademyPaymentSubmission::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($replacementId);
+
+        foreach (['bank_name', 'account_holder', 'account_number'] as $key) {
+            $this->assertSame(
+                $snapshot[$key],
+                $model->bank_account_snapshot[$key]
+            );
+        }
+
+        $disk->assertExists($replacement->proof_path);
+
+        $this->assertSame(
+            $replacement->proof_sha256,
+            hash('sha256', $disk->get($replacement->proof_path))
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertGreaterThan(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(1, $replacementQuery->count());
+        $this->assertSame(0, DB::transactionLevel());
+
+        // Replay must not create another proof or ledger entry.
+        $filesAfterSuccess = $disk->allFiles();
+        sort($filesAfterSuccess);
+
+        $replay = $send();
+
+        $replay->assertStatus(422);
+
+        $replay->assertJsonPath(
+            'message',
+            'This invoice already has a pending payment.'
+        );
+
+        $this->assertSame(1, $replacementQuery->count());
+
+        $this->assertSame(
+            (array) $closed,
+            (array) $reservationQuery->sole()
+        );
+
+        $this->assertSame(
+            (array) $consumed,
+            (array) $authorizationQuery->sole()
+        );
+
+        $filesAfterReplay = $disk->allFiles();
+        sort($filesAfterReplay);
+
+        $this->assertSame(
+            $filesAfterSuccess,
+            $filesAfterReplay
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+    }
+
+    public function test_reserved_historical_incoming_expired(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The transfer was made during the reservation
+        // period. Only the proof upload is late.
+        $this->travelTo($deadline->addHours(24));
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')
+                ->greaterThan($deadline)
+        );
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')->greaterThan(
+                CarbonImmutable::parse(
+                    $authorizationQuery->value('expires_at_utc'),
+                    'UTC'
+                )
+            )
+        );
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $response = $send([
+                'transferred_on' => $transferDate,
+            ]);
+        } catch (\Throwable $exception) {
+            fwrite(
+                STDERR,
+                "\nHISTORICAL ACCEPTANCE BLOCKER\n"
+                .get_class($exception)."\n"
+                .$exception->getMessage()."\n"
+                .$exception->getFile()
+                .':'.$exception->getLine()."\n"
+            );
+
+            if ($exception instanceof HttpExceptionInterface
+            ) {
+                fwrite(
+                    STDERR,
+                    'HTTP status: '
+                    .$exception->getStatusCode()."\n"
+                );
+            }
+
+            throw $exception;
+        } finally {
+            $this->withExceptionHandling();
+        }
+
+        $response->assertCreated();
+
+        $replacementId = (int) $response->json('id');
+
+        $this->assertGreaterThan(0, $replacementId);
+        $this->assertSame(1, $replacementQuery->count());
+
+        $replacement = $replacementQuery->sole();
+
+        $this->assertSame(
+            $replacementId,
+            (int) $replacement->id
+        );
+
+        $this->assertSame('pending', $replacement->status);
+
+        $this->assertSame(
+            (int) $reservation->amount_minor,
+            (int) $replacement->amount_minor
+        );
+
+        $this->assertSame(
+            $bankId,
+            (int) $replacement->receiving_bank_account_id
+        );
+
+        $this->assertSame(
+            $transferDate,
+            Carbon::parse(
+                $replacement->transferred_on
+            )->format('Y-m-d')
+        );
+
+        $closed = $reservationQuery->sole();
+
+        $this->assertSame('proof_submitted', $closed->status);
+
+        $this->assertSame(
+            $payerId,
+            (int) $closed->closed_by
+        );
+
+        $this->assertNotNull($closed->closed_at_utc);
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $closed->bank_snapshot
+        );
+
+        $consumed = $authorizationQuery->sole();
+
+        $this->assertNotNull($consumed->consumed_at_utc);
+
+        $this->assertSame(
+            $replacementId,
+            (int) $consumed->replacement_submission_id
+        );
+
+        $model = AcademyPaymentSubmission::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($replacementId);
+
+        foreach (['bank_name', 'account_holder', 'account_number'] as $key) {
+            $this->assertSame(
+                $snapshot[$key],
+                $model->bank_account_snapshot[$key]
+            );
+        }
+
+        $disk->assertExists($replacement->proof_path);
+
+        $this->assertSame(
+            $replacement->proof_sha256,
+            hash('sha256', $disk->get($replacement->proof_path))
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertGreaterThan(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $this->assertTrue(
+            CarbonImmutable::parse(
+                $closed->closed_at_utc,
+                'UTC'
+            )->greaterThan($deadline)
+        );
+
+        $this->travelBack();
+
+    }
+
+    public function test_reserved_historical_incoming_inactive_bank(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The account was active when the transfer
+        // was reserved, but is now inactive.
+        $bank = ReceivingBankAccount::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($bankId);
+
+        $this->assertTrue((bool) $bank->is_active);
+
+        $bank->forceFill([
+            'is_active' => false,
+        ])->saveOrFail();
+
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $response = $send([
+                'transferred_on' => $transferDate,
+            ]);
+        } catch (\Throwable $exception) {
+            fwrite(
+                STDERR,
+                "\nHISTORICAL ACCEPTANCE BLOCKER\n"
+                .get_class($exception)."\n"
+                .$exception->getMessage()."\n"
+                .$exception->getFile()
+                .':'.$exception->getLine()."\n"
+            );
+
+            if ($exception instanceof HttpExceptionInterface
+            ) {
+                fwrite(
+                    STDERR,
+                    'HTTP status: '
+                    .$exception->getStatusCode()."\n"
+                );
+            }
+
+            throw $exception;
+        } finally {
+            $this->withExceptionHandling();
+        }
+
+        $response->assertCreated();
+
+        $replacementId = (int) $response->json('id');
+
+        $this->assertGreaterThan(0, $replacementId);
+        $this->assertSame(1, $replacementQuery->count());
+
+        $replacement = $replacementQuery->sole();
+
+        $this->assertSame(
+            $replacementId,
+            (int) $replacement->id
+        );
+
+        $this->assertSame('pending', $replacement->status);
+
+        $this->assertSame(
+            (int) $reservation->amount_minor,
+            (int) $replacement->amount_minor
+        );
+
+        $this->assertSame(
+            $bankId,
+            (int) $replacement->receiving_bank_account_id
+        );
+
+        $this->assertSame(
+            $transferDate,
+            Carbon::parse(
+                $replacement->transferred_on
+            )->format('Y-m-d')
+        );
+
+        $closed = $reservationQuery->sole();
+
+        $this->assertSame('proof_submitted', $closed->status);
+
+        $this->assertSame(
+            $payerId,
+            (int) $closed->closed_by
+        );
+
+        $this->assertNotNull($closed->closed_at_utc);
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $closed->bank_snapshot
+        );
+
+        $consumed = $authorizationQuery->sole();
+
+        $this->assertNotNull($consumed->consumed_at_utc);
+
+        $this->assertSame(
+            $replacementId,
+            (int) $consumed->replacement_submission_id
+        );
+
+        $model = AcademyPaymentSubmission::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($replacementId);
+
+        foreach (['bank_name', 'account_holder', 'account_number'] as $key) {
+            $this->assertSame(
+                $snapshot[$key],
+                $model->bank_account_snapshot[$key]
+            );
+        }
+
+        $disk->assertExists($replacement->proof_path);
+
+        $this->assertSame(
+            $replacement->proof_sha256,
+            hash('sha256', $disk->get($replacement->proof_path))
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertGreaterThan(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        // Uploading historical evidence must not
+        // reactivate a disabled receiving account.
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+    }
+
+    public function test_reserved_historical_incoming_before_window(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The transfer was made during the reservation
+        // period. Only the proof upload is late.
+        $this->travelTo($deadline->addHours(24));
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')
+                ->greaterThan($deadline)
+        );
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')->greaterThan(
+                CarbonImmutable::parse(
+                    $authorizationQuery->value('expires_at_utc'),
+                    'UTC'
+                )
+            )
+        );
+
+        $academyTimezone = Organization::query()
+            ->findOrFail($organizationId)
+            ->timezone;
+
+        $invalidDate = $reservedAt->setTimezone($academyTimezone)->subDay()->toDateString();
+
+        // Ensure a late transfer is not rejected merely
+        // because its date is still in the future.
+        $this->travelTo($deadline->addDays(3));
+
+        $reservationBefore = (array) $reservationQuery->sole();
+        $authorizationBefore = (array) $authorizationQuery->sole();
+
+        $filesBefore = $disk->allFiles();
+        sort($filesBefore);
+
+        $response = $send([
+            'transferred_on' => $invalidDate,
+        ]);
+
+        $response->assertStatus(422);
+
+        $this->assertStringContainsString(
+            'Transfer date is outside the reserved transfer window.',
+            $response->getContent()
+        );
+
+        $this->assertSame(
+            $reservationBefore,
+            (array) $reservationQuery->sole()
+        );
+
+        $this->assertSame(
+            $authorizationBefore,
+            (array) $authorizationQuery->sole()
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $filesAfter = $disk->allFiles();
+        sort($filesAfter);
+
+        $this->assertSame($filesBefore, $filesAfter);
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $this->travelBack();
+    }
+
+    public function test_reserved_historical_incoming_after_window(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The transfer was made during the reservation
+        // period. Only the proof upload is late.
+        $this->travelTo($deadline->addHours(24));
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')
+                ->greaterThan($deadline)
+        );
+
+        $this->assertTrue(
+            CarbonImmutable::now('UTC')->greaterThan(
+                CarbonImmutable::parse(
+                    $authorizationQuery->value('expires_at_utc'),
+                    'UTC'
+                )
+            )
+        );
+
+        $academyTimezone = Organization::query()
+            ->findOrFail($organizationId)
+            ->timezone;
+
+        $invalidDate = $deadline->setTimezone($academyTimezone)->addDay()->toDateString();
+
+        // Ensure a late transfer is not rejected merely
+        // because its date is still in the future.
+        $this->travelTo($deadline->addDays(3));
+
+        $reservationBefore = (array) $reservationQuery->sole();
+        $authorizationBefore = (array) $authorizationQuery->sole();
+
+        $filesBefore = $disk->allFiles();
+        sort($filesBefore);
+
+        $response = $send([
+            'transferred_on' => $invalidDate,
+        ]);
+
+        $response->assertStatus(422);
+
+        $this->assertStringContainsString(
+            'Transfer date is outside the reserved transfer window.',
+            $response->getContent()
+        );
+
+        $this->assertSame(
+            $reservationBefore,
+            (array) $reservationQuery->sole()
+        );
+
+        $this->assertSame(
+            $authorizationBefore,
+            (array) $authorizationQuery->sole()
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $filesAfter = $disk->allFiles();
+        sort($filesAfter);
+
+        $this->assertSame($filesBefore, $filesAfter);
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $this->travelBack();
+    }
+
+    public function test_reserved_historical_incoming_changed_bank(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The account was active when the transfer
+        // was reserved, but is now inactive.
+        $bank = ReceivingBankAccount::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($bankId);
+
+        $this->assertTrue((bool) $bank->is_active);
+
+        $bank->forceFill([
+            'is_active' => false,
+        ])->saveOrFail();
+
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+        $bank->forceFill([
+            'bank_name' => 'Changed Test Bank',
+            'account_holder' => 'Changed Test Holder',
+            'account_number' => '987654321098',
+            'account_last_four' => '1098',
+        ])->saveOrFail();
+
+        $changedBank = $bank->fresh();
+
+        $this->assertSame(
+            'Changed Test Bank',
+            $changedBank->bank_name
+        );
+
+        $this->assertSame(
+            'Changed Test Holder',
+            $changedBank->account_holder
+        );
+
+        $this->assertSame(
+            '987654321098',
+            $changedBank->account_number
+        );
+
+        $this->assertSame(
+            '1098',
+            $changedBank->account_last_four
+        );
+
+        $this->assertFalse(
+            (bool) $changedBank->is_active
+        );
+
+        foreach (
+            ['bank_name', 'account_holder', 'account_number'] as $key
+        ) {
+            $this->assertNotSame(
+                $snapshot[$key],
+                $changedBank->{$key}
+            );
+        }
+
+        $rawBank = DB::table('receiving_bank_accounts')
+            ->where('organization_id', $organizationId)
+            ->where('id', $bankId)
+            ->sole();
+
+        $this->assertNotSame(
+            $changedBank->account_number,
+            $rawBank->account_number
+        );
+
+        $this->assertNotSame(
+            $changedBank->account_holder,
+            $rawBank->account_holder
+        );
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $response = $send([
+                'transferred_on' => $transferDate,
+            ]);
+        } catch (\Throwable $exception) {
+            fwrite(
+                STDERR,
+                "\nHISTORICAL ACCEPTANCE BLOCKER\n"
+                .get_class($exception)."\n"
+                .$exception->getMessage()."\n"
+                .$exception->getFile()
+                .':'.$exception->getLine()."\n"
+            );
+
+            if ($exception instanceof HttpExceptionInterface
+            ) {
+                fwrite(
+                    STDERR,
+                    'HTTP status: '
+                    .$exception->getStatusCode()."\n"
+                );
+            }
+
+            throw $exception;
+        } finally {
+            $this->withExceptionHandling();
+        }
+
+        $response->assertCreated();
+
+        $replacementId = (int) $response->json('id');
+
+        $this->assertGreaterThan(0, $replacementId);
+        $this->assertSame(1, $replacementQuery->count());
+
+        $replacement = $replacementQuery->sole();
+
+        $this->assertSame(
+            $replacementId,
+            (int) $replacement->id
+        );
+
+        $this->assertSame('pending', $replacement->status);
+
+        $this->assertSame(
+            (int) $reservation->amount_minor,
+            (int) $replacement->amount_minor
+        );
+
+        $this->assertSame(
+            $bankId,
+            (int) $replacement->receiving_bank_account_id
+        );
+
+        $this->assertSame(
+            $transferDate,
+            Carbon::parse(
+                $replacement->transferred_on
+            )->format('Y-m-d')
+        );
+
+        $closed = $reservationQuery->sole();
+
+        $this->assertSame('proof_submitted', $closed->status);
+
+        $this->assertSame(
+            $payerId,
+            (int) $closed->closed_by
+        );
+
+        $this->assertNotNull($closed->closed_at_utc);
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $closed->bank_snapshot
+        );
+
+        $consumed = $authorizationQuery->sole();
+
+        $this->assertNotNull($consumed->consumed_at_utc);
+
+        $this->assertSame(
+            $replacementId,
+            (int) $consumed->replacement_submission_id
+        );
+
+        $model = AcademyPaymentSubmission::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($replacementId);
+
+        foreach (['bank_name', 'account_holder', 'account_number'] as $key) {
+            $this->assertSame(
+                $snapshot[$key],
+                $model->bank_account_snapshot[$key]
+            );
+        }
+
+        $disk->assertExists($replacement->proof_path);
+
+        $this->assertSame(
+            $replacement->proof_sha256,
+            hash('sha256', $disk->get($replacement->proof_path))
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertGreaterThan(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        // Uploading historical evidence must not
+        // reactivate a disabled receiving account.
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+    }
+
+    public function test_reserved_historical_incoming_lifecycle_date(): void
+    {
+        $f = $this->retryAuthorizationFixture();
+
+        $response = $this->postJson(
+            route('academy.payments.retry.change'),
+            $this->retryAuthorizationPayload($f)
+        )->assertOk();
+
+        $authorizationId = (int) $response->json('authorization_id');
+
+        $authorization = DB::table(
+            'academy_incoming_retry_authorizations'
+        )->where('id', $authorizationId)->first();
+
+        $this->assertNotNull($authorization);
+
+        $organizationId = (int) $authorization->organization_id;
+        $submissionId = (int) $authorization->submission_id;
+        $payerId = (int) $authorization->payer_user_id;
+        $recipientId = (int) $authorization->recipient_user_id;
+        $amount = (int) $authorization->maximum_minor;
+
+        $bankId = (int) DB::table(
+            'receiving_bank_accounts'
+        )->where('organization_id', $organizationId)
+            ->whereNull('recipient_user_id')
+            ->where('id', $f['bank_id'])
+            ->where('is_active', true)
+            ->value('id');
+
+        $this->assertGreaterThan(0, $bankId);
+
+        $service = app(
+            AcademyRetryTransferReservationLifecycle::class
+        );
+
+        $reserve = fn () => DB::transaction(
+            fn () => $service->reserveLocked(
+                'incoming',
+                $organizationId,
+                $submissionId,
+                $payerId,
+                $recipientId,
+                $bankId,
+                $authorization->currency,
+                $amount,
+                $amount
+            )
+        );
+
+        $reservation = $reserve();
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submissionTable = 'academy_payment_submissions';
+        $reservationTable = 'academy_incoming_retry_reservations';
+        $authorizationTable = 'academy_incoming_retry_authorizations';
+        $paymentTable = 'academy_payments';
+        $eventTable = 'academy_payment_receipt_events';
+
+        $reservationId = (int) $reservation->id;
+
+        $sourceQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId);
+
+        $source = $sourceQuery->sole();
+
+        $this->assertSame('disputed', $source->status);
+        $this->assertSame('not_received', $source->issue_code);
+        $this->assertSame(0, (int) $source->actual_received_minor);
+
+        $reservationQuery = DB::table($reservationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservationId);
+
+        $authorizationQuery = DB::table($authorizationTable)
+            ->where('organization_id', $organizationId)
+            ->where('id', $reservation->authorization_id);
+
+        $replacementQuery = DB::table($submissionTable)
+            ->where('organization_id', $organizationId)
+            ->where('previous_submission_id', $submissionId);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue($disk->exists($source->proof_path));
+
+        $originalHash = hash(
+            'sha256',
+            $disk->get($source->proof_path)
+        );
+
+        $beforeFiles = $disk->allFiles();
+        sort($beforeFiles);
+
+        $beforeSource = (array) $sourceQuery->sole();
+        $beforeReservation = (array) $reservationQuery->sole();
+        $beforeAuthorization = (array) $authorizationQuery->sole();
+
+        $ledgerCount = DB::table($paymentTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $eventCount = DB::table($eventTable)
+            ->where('organization_id', $organizationId)
+            ->count();
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $snapshot = json_decode(
+            Crypt::decryptString(
+                $reservation->bank_snapshot
+            ),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        // Test-only endpoint: production routes remain unchanged.
+        Route::middleware(['web', 'auth'])
+            ->post(
+                '/__tests/reserved-incoming-submit',
+                function (Request $request) {
+                    try {
+                        $id = app(
+                            AcademyPaymentSubmissionService::class
+                        )->submit(
+                            $request,
+                            (int) $request->input('organization_id'),
+                            (int) $request->input('authorization_id'),
+                            (int) $request->input('amount_minor'),
+                            $request->input('transferred_on'),
+                            $request->input('reference'),
+                            $request->file('proof'),
+                            (int) $request->input('previous_submission_id'),
+                            (int) $request->input('reservation_id')
+                        );
+                    } catch (\DomainException $exception) {
+                        if ($exception->getMessage() !== 'This invoice already has a pending payment.') {
+                            throw $exception;
+                        }
+
+                        return response()->json([
+                            'message' => $exception->getMessage(),
+                        ], 422);
+                    }
+
+                    return response()->json(['id' => $id], 201);
+                }
+            );
+
+        $payer = User::query()
+            ->findOrFail($payerId);
+
+        $this->actingAs($payer);
+
+        $send = function (
+            array $overrides = []
+        ) use (
+            $organizationId,
+            $source,
+            $reservation,
+            $reservationId,
+            $submissionId
+
+        ) {
+            return $this->post(
+                '/__tests/reserved-incoming-submit',
+                array_merge([
+                    'organization_id' => $organizationId,
+                    'authorization_id' => $source->payment_authorization_id,
+                    'previous_submission_id' => $submissionId,
+                    'reservation_id' => $reservationId,
+                    'amount_minor' => (int) $reservation->amount_minor,
+                    'transferred_on' => $source->transferred_on,
+                    'reference' => 'RESERVED-'.Str::random(20),
+                    'proof' => UploadedFile::fake()
+                        ->image('reserved-transfer.png'),
+                ], $overrides),
+                ['Accept' => 'application/json']
+            );
+        };
+
+        $reservedAt = CarbonImmutable::parse(
+            $reservation->reserved_at_utc,
+            'UTC'
+        );
+
+        $deadline = CarbonImmutable::parse(
+            $reservation->transfer_deadline_at_utc,
+            'UTC'
+        );
+
+        $this->assertTrue($deadline->greaterThan($reservedAt));
+
+        $transferDate = $reservedAt
+            ->setTimezone(config('app.timezone', 'UTC'))
+            ->format('Y-m-d');
+
+        $this->assertSame(
+            'reserved',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        // The account was active when the transfer
+        // was reserved, but is now inactive.
+        $bank = ReceivingBankAccount::query()
+            ->where('organization_id', $organizationId)
+            ->findOrFail($bankId);
+
+        $this->assertTrue((bool) $bank->is_active);
+
+        $bank->forceFill([
+            'is_active' => false,
+        ])->saveOrFail();
+
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+        $academyTimezone = Organization::query()
+            ->findOrFail($organizationId)
+            ->timezone;
+
+        $invalidDate = $deadline
+            ->setTimezone($academyTimezone)
+            ->addDay()
+            ->toDateString();
+
+        $transferDate = $reservedAt
+            ->setTimezone($academyTimezone)
+            ->toDateString();
+
+        $this->travelTo($deadline->addDays(3));
+
+        $this->assertTrue(
+            $invalidDate > $deadline
+                ->setTimezone($academyTimezone)
+                ->toDateString()
+        );
+
+        $injected = false;
+        $armed = true;
+        $failedPath = null;
+
+        AcademyPaymentSubmission::created(
+            function ($submission) use (
+                &$armed,
+                &$injected,
+                &$failedPath,
+                $organizationId,
+                $submissionId,
+                $invalidDate,
+                $disk
+            ): void {
+                if (
+                    ! $armed
+                    || (int) $submission->organization_id !== $organizationId
+                    || (int) $submission->previous_submission_id !== $submissionId
+                ) {
+                    return;
+                }
+
+                $failedPath = $submission->proof_path;
+
+                $this->assertTrue(
+                    $disk->exists($failedPath)
+                );
+
+                $updated = DB::table($submission->getTable())
+                    ->where('organization_id', $organizationId)
+                    ->where('id', $submission->id)
+                    ->update([
+                        'transferred_on' => $invalidDate,
+                    ]);
+
+                $this->assertSame(1, $updated);
+
+                $injected = true;
+            }
+        );
+
+        try {
+            $response = $send([
+                'transferred_on' => $transferDate,
+            ]);
+
+            $response->assertStatus(422);
+
+            $this->assertStringContainsString(
+                'Lifecycle transfer date is outside the reserved transfer window.',
+                $response->getContent()
+            );
+        } finally {
+            $armed = false;
+        }
+
+        $this->assertTrue($injected);
+
+        $this->assertNotNull($failedPath);
+
+        $disk->assertMissing($failedPath);
+
+        $this->assertSame(
+            $beforeReservation,
+            (array) $reservationQuery->sole()
+        );
+
+        $this->assertSame(
+            $beforeAuthorization,
+            (array) $authorizationQuery->sole()
+        );
+
+        $this->assertSame(
+            $beforeSource,
+            (array) $sourceQuery->sole()
+        );
+
+        $this->assertSame(0, $replacementQuery->count());
+
+        $filesAfter = $disk->allFiles();
+        sort($filesAfter);
+
+        $this->assertSame($beforeFiles, $filesAfter);
+
+        $this->assertSame(
+            $originalHash,
+            hash('sha256', $disk->get($source->proof_path))
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $eventCount,
+            DB::table($eventTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $response = $send([
+            'transferred_on' => $transferDate,
+        ])->assertCreated();
+
+        $replacementId = (int) $response->json('id');
+
+        $this->assertGreaterThan(0, $replacementId);
+
+        $this->assertSame(
+            'proof_submitted',
+            $reservationQuery->value('status')
+        );
+
+        $this->assertSame(
+            $beforeReservation['bank_snapshot'],
+            $reservationQuery->value('bank_snapshot')
+        );
+
+        $this->assertNotNull(
+            $authorizationQuery->value('consumed_at_utc')
+        );
+
+        $this->assertSame(
+            $replacementId,
+            (int) $authorizationQuery
+                ->value('replacement_submission_id')
+        );
+
+        $this->assertSame(1, $replacementQuery->count());
+
+        $replacement = $replacementQuery->sole();
+
+        $this->assertSame('pending', $replacement->status);
+
+        $this->assertSame(
+            $transferDate,
+            CarbonImmutable::parse(
+                $replacement->transferred_on
+            )->toDateString()
+        );
+
+        $disk->assertExists($replacement->proof_path);
+
+        $this->assertSame(
+            $replacement->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($replacement->proof_path)
+            )
+        );
+
+        $this->assertSame(
+            $ledgerCount,
+            DB::table($paymentTable)
+                ->where('organization_id', $organizationId)
+                ->count()
+        );
+
+        $this->assertFalse(
+            (bool) $bank->fresh()->is_active
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $this->travelBack();
+    }
+
+    public function test_settlement_receipt_protection_unverified(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $overrides['receipt_verified'] = false;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Actual bank receipt must be verified.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_receipt_protection_missing_proof(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $disk->delete($submission->proof_path);
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Payment proof is unavailable.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_receipt_protection_tampered_proof(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $disk->put($submission->proof_path, 'Modified proof.');
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Payment proof integrity check failed.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_operational_receipt_protection_unverified(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $overrides['receipt_verified'] = false;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Actual bank receipt must be verified.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_operational_receipt_protection_missing_proof(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $disk->delete($submission->proof_path);
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Payment proof is unavailable.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_operational_receipt_protection_tampered_proof(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $disk->put($submission->proof_path, 'Modified proof.');
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Payment proof integrity check failed.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_operational_receipt_protection_null_verification(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $overrides['receipt_verified'] = null;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertStatus(422)
+            ->assertJsonPath('message', 'Actual bank receipt must be verified.');
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_direct_receipt_omission_settlement(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $this->asReceiptOwner($f);
+
+        $payload = $this->reviewPayload(
+            $f,
+            $submissionId,
+            $overrides
+        );
+
+        $service = app(
+            AcademyPaymentReceiptService::class
+        );
+
+        $reached = false;
+
+        Route::middleware([
+            'web',
+            'auth',
+        ])->post(
+            '/__tests/direct-receipt-omission',
+            function (Request $request) use (
+                $service,
+                &$reached
+            ) {
+                $reached = true;
+
+                try {
+                    // Intentionally omit receiptVerified.
+                    // Do not pass false or null.
+                    $service->confirm(
+                        $request,
+                        (int) $request->input('organization_id'),
+                        (int) $request->input('submission_id'),
+                        (int) $request->input('actual_amount'),
+                        $request->input('received_on'),
+                        $request->input('bank_reference')
+                    );
+
+                    return response()->json([
+                        'unexpected_confirmation' => true,
+                    ]);
+                } catch (\DomainException $exception) {
+                    return response()->json([
+                        'message' => $exception->getMessage(),
+                    ], 422);
+                }
+            }
+        );
+
+        unset($payload['receipt_verified']);
+
+        $this->assertArrayNotHasKey(
+            'receipt_verified',
+            $payload
+        );
+
+        $this->postJson(
+            '/__tests/direct-receipt-omission',
+            $payload
+        )->assertStatus(422)
+            ->assertJsonPath(
+                'message',
+                'Actual bank receipt must be verified.'
+            );
+
+        $this->assertTrue($reached);
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_direct_receipt_omission_operational(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $this->asReceiptOwner($f);
+
+        $payload = $this->reviewPayload(
+            $f,
+            $submissionId,
+            $overrides
+        );
+
+        $service = app(
+            AcademyPaymentReceiptService::class
+        );
+
+        $reached = false;
+
+        Route::middleware([
+            'web',
+            'auth',
+        ])->post(
+            '/__tests/direct-receipt-omission',
+            function (Request $request) use (
+                $service,
+                &$reached
+            ) {
+                $reached = true;
+
+                try {
+                    // Intentionally omit receiptVerified.
+                    // Do not pass false or null.
+                    $service->confirm(
+                        $request,
+                        (int) $request->input('organization_id'),
+                        (int) $request->input('submission_id'),
+                        (int) $request->input('actual_amount'),
+                        $request->input('received_on'),
+                        $request->input('bank_reference')
+                    );
+
+                    return response()->json([
+                        'unexpected_confirmation' => true,
+                    ]);
+                } catch (\DomainException $exception) {
+                    return response()->json([
+                        'message' => $exception->getMessage(),
+                    ], 422);
+                }
+            }
+        );
+
+        unset($payload['receipt_verified']);
+
+        $this->assertArrayNotHasKey(
+            'receipt_verified',
+            $payload
+        );
+
+        $this->postJson(
+            '/__tests/direct-receipt-omission',
+            $payload
+        )->assertStatus(422)
+            ->assertJsonPath(
+                'message',
+                'Actual bank receipt must be verified.'
+            );
+
+        $this->assertTrue($reached);
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_direct_receipt_omission_legacy(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        config([
+            'academy-modules.enforcement_enabled' => false,
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertFalse(
+            config('academy-modules.enforcement_enabled')
+        );
+
+        $this->assertFalse(
+            config('academy-modules.settlement_integration_enabled')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $disk = Storage::disk('local');
+
+        $this->assertTrue(
+            $disk->exists($submission->proof_path)
+        );
+
+        $originalProof = $disk->get($submission->proof_path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $originalProof)
+        );
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId): array {
+            $rows = [];
+
+            foreach ($tables as $table) {
+                $rows[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->map(fn ($row) => (array) $row)
+                    ->all();
+            }
+
+            return $rows;
+        };
+
+        $before = $snapshot();
+
+        $this->assertCount(0, $before['academy_payments']);
+
+        $overrides = [
+            'receipt_verified' => true,
+            'actual_amount' => (int) $submission->amount_minor,
+        ];
+
+        $this->asReceiptOwner($f);
+
+        $payload = $this->reviewPayload(
+            $f,
+            $submissionId,
+            $overrides
+        );
+
+        $service = app(
+            AcademyPaymentReceiptService::class
+        );
+
+        $reached = false;
+
+        Route::middleware([
+            'web',
+            'auth',
+        ])->post(
+            '/__tests/direct-receipt-omission',
+            function (Request $request) use (
+                $service,
+                &$reached
+            ) {
+                $reached = true;
+
+                try {
+                    // Intentionally omit receiptVerified.
+                    // Do not pass false or null.
+                    $service->confirm(
+                        $request,
+                        (int) $request->input('organization_id'),
+                        (int) $request->input('submission_id'),
+                        (int) $request->input('actual_amount'),
+                        $request->input('received_on'),
+                        $request->input('bank_reference')
+                    );
+
+                    return response()->json([
+                        'unexpected_confirmation' => true,
+                    ]);
+                } catch (\DomainException $exception) {
+                    return response()->json([
+                        'message' => $exception->getMessage(),
+                    ], 422);
+                }
+            }
+        );
+
+        unset($payload['receipt_verified']);
+
+        $this->assertArrayNotHasKey(
+            'receipt_verified',
+            $payload
+        );
+
+        $this->postJson(
+            '/__tests/direct-receipt-omission',
+            $payload
+        )->assertStatus(422)
+            ->assertJsonPath(
+                'message',
+                'Actual bank receipt must be verified.'
+            );
+
+        $this->assertTrue($reached);
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertSame(0, DB::transactionLevel());
+
+        $disk->put(
+            $submission->proof_path,
+            $originalProof
+        );
+
+        $overrides['receipt_verified'] = true;
+
+        $this->incomingSettlementConfirm(
+            $f,
+            $submissionId,
+            $overrides
+        )->assertOk();
+
+        $this->assertDatabaseHas(
+            'academy_payment_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'confirmed',
+            ]
+        );
+
+        $this->assertDatabaseHas(
+            'academy_payments',
+            [
+                'organization_id' => $organizationId,
+                'submission_id' => $submissionId,
+                'amount_minor' => (int) $submission->amount_minor,
+                'confirmed_by' => (int) $f['owner']->id,
+            ]
+        );
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_incoming_workspace(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $organizationId = (int) $submission->organization_id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $this->asReceiptOwner($f);
+
+        $response = $this->get(route('academy.payments.index'));
+
+        $response->assertOk();
+
+        $response->assertViewHas(
+            'submissions',
+            fn ($items) => $items->contains(
+                fn ($item) => (int) $item->id === $submissionId
+            )
+        );
+
+        $this->assertStringContainsString(
+            'no-store',
+            (string) $response->headers->get('Cache-Control')
+        );
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $submissionId,
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'organization_id' => $organizationId,
+            'submission_id' => $submissionId,
+        ]);
+
+        $response->assertViewHas('settlementOnly', true);
+        $response->assertSee('data-settlement-only="true"', false);
+        $response->assertSee('Historical payment settlement');
+        $response->assertSee('Payment Settlement');
+
+        $response->assertDontSee(
+            route('academy.payments.authorizations.index'),
+            false
+        );
+        $response->assertDontSee(
+            route('academy.operations.outgoing.index'),
+            false
+        );
+        $response->assertSee(
+            route('academy.payments.proof.download', [
+                'organizationId' => $submission->organization_id,
+                'submissionId' => $submissionId,
+            ]),
+            false
+        );
+
+        $this->assertFalse(
+            app(AcademyModuleRuntime::class)
+                ->enabled((int) $submission->organization_id, 'finance')
+        );
+    }
+
+    public function test_settlement_http_incoming_verified_receipt(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $organizationId = (int) $submission->organization_id;
+
+        $amount = (int) $submission->amount_minor;
+
+        $this->assertGreaterThan(0, $amount);
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $this->asReceiptOwner($f);
+
+        $payload = [
+            'organization_id' => $organizationId,
+            'submission_id' => $submissionId,
+            'operation' => 'confirm',
+            'actual_amount' => number_format($amount / 100, 2, '.', ''),
+            'received_on' => $f['today'],
+            'bank_reference' => 'SETTLEMENT-HTTP-'.uniqid(),
+        ];
+
+        $tables = [
+            'academy_payment_submissions',
+            'academy_invoices',
+            'academy_payments',
+            'academy_payment_allocations',
+            'academy_payment_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId) {
+            $result = [];
+
+            foreach ($tables as $table) {
+                $result[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->toArray();
+            }
+
+            return serialize($result);
+        };
+
+        $before = $snapshot();
+
+        // Missing acknowledgement must be rejected at the real HTTP boundary.
+        $this->postJson(
+            route('academy.payments.review'),
+            $payload
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('receipt_verified');
+
+        $this->assertSame($before, $snapshot());
+
+        // Explicit false must also be rejected.
+        $this->postJson(
+            route('academy.payments.review'),
+            array_merge($payload, ['receipt_verified' => false])
+        )->assertUnprocessable()
+            ->assertJsonValidationErrors('receipt_verified');
+
+        $this->assertSame($before, $snapshot());
+
+        // A foreign organization cannot be supplied by the client.
+        $this->postJson(
+            route('academy.payments.review'),
+            array_merge($payload, [
+                'organization_id' => PHP_INT_MAX,
+                'receipt_verified' => true,
+            ])
+        )->assertForbidden();
+
+        $this->assertSame($before, $snapshot());
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'organization_id' => $organizationId,
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->post(
+            route('academy.payments.review'),
+            array_merge($payload, ['receipt_verified' => '1'])
+        )->assertRedirect(route('academy.payments.index'))
+            ->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $submissionId,
+            'organization_id' => $organizationId,
+            'status' => 'confirmed',
+        ]);
+
+        $this->assertSame(
+            1,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->where('submission_id', $submissionId)
+                ->count()
+        );
+
+        $this->assertDatabaseHas('academy_payments', [
+            'organization_id' => $organizationId,
+            'submission_id' => $submissionId,
+            'amount_minor' => $amount,
+            'confirmed_by' => $f['owner']->id,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_incoming_default_flag_denied(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $this->get(
+            route('academy.payments.index')
+        )->assertForbidden();
+
+        $this->assertDatabaseHas('academy_payment_submissions', [
+            'id' => $submissionId,
+            'status' => 'pending',
+        ]);
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+    }
+
+    public function test_settlement_http_proof_designated_owner(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $this->assertSame(
+            (int) $f['owner']->id,
+            (int) $submission->recipient_user_id
+        );
+
+        $this->assertSame('pending', $submission->status);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                Storage::disk('local')->get(
+                    $submission->proof_path
+                )
+            )
+        );
+
+        $url = route('academy.payments.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $ledgerBefore = DB::table('academy_payments')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $eventsBefore = DB::table('academy_payment_receipt_events')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $response = $this->get($url)
+            ->assertOk()
+            ->assertHeader(
+                'Content-Type',
+                'application/octet-stream'
+            )
+            ->assertHeader('X-Content-Type-Options', 'nosniff');
+
+        $this->assertStringContainsString(
+            'attachment;',
+            (string) $response->headers->get(
+                'Content-Disposition'
+            )
+        );
+
+        $this->assertStringContainsString(
+            'no-store',
+            (string) $response->headers->get('Cache-Control')
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $response->getContent())
+        );
+
+        $this->assertDatabaseHas('audit_logs', [
+            'organization_id' => $organizationId,
+            'module' => 'payment_receipts',
+            'action' => 'proof_downloaded',
+        ]);
+
+        $this->assertEquals(
+            $submission,
+            DB::table('academy_payment_submissions')
+                ->where('organization_id', $organizationId)
+                ->where('id', $submissionId)
+                ->first()
+        );
+
+        $this->assertEquals(
+            $ledgerBefore,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertEquals(
+            $eventsBefore,
+            DB::table('academy_payment_receipt_events')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_proof_default_flag_denied(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $this->assertSame(
+            (int) $f['owner']->id,
+            (int) $submission->recipient_user_id
+        );
+
+        $this->assertSame('pending', $submission->status);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                Storage::disk('local')->get(
+                    $submission->proof_path
+                )
+            )
+        );
+
+        $url = route('academy.payments.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $ledgerBefore = DB::table('academy_payments')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $eventsBefore = DB::table('academy_payment_receipt_events')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        config([
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        $this->get($url)->assertForbidden();
+
+        $this->assertEquals(
+            $submission,
+            DB::table('academy_payment_submissions')
+                ->where('organization_id', $organizationId)
+                ->where('id', $submissionId)
+                ->first()
+        );
+
+        $this->assertEquals(
+            $ledgerBefore,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertEquals(
+            $eventsBefore,
+            DB::table('academy_payment_receipt_events')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_proof_foreign_organization_denied(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $this->assertSame(
+            (int) $f['owner']->id,
+            (int) $submission->recipient_user_id
+        );
+
+        $this->assertSame('pending', $submission->status);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                Storage::disk('local')->get(
+                    $submission->proof_path
+                )
+            )
+        );
+
+        $url = route('academy.payments.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $ledgerBefore = DB::table('academy_payments')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $eventsBefore = DB::table('academy_payment_receipt_events')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $foreignUrl = route('academy.payments.proof.download', [
+            'organizationId' => PHP_INT_MAX,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->get($foreignUrl)->assertNotFound();
+
+        $this->assertEquals(
+            $submission,
+            DB::table('academy_payment_submissions')
+                ->where('organization_id', $organizationId)
+                ->where('id', $submissionId)
+                ->first()
+        );
+
+        $this->assertEquals(
+            $ledgerBefore,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertEquals(
+            $eventsBefore,
+            DB::table('academy_payment_receipt_events')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_proof_tampered_file_denied(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $this->assertSame(
+            (int) $f['owner']->id,
+            (int) $submission->recipient_user_id
+        );
+
+        $this->assertSame('pending', $submission->status);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                Storage::disk('local')->get(
+                    $submission->proof_path
+                )
+            )
+        );
+
+        $url = route('academy.payments.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $ledgerBefore = DB::table('academy_payments')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $eventsBefore = DB::table('academy_payment_receipt_events')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $disk = Storage::disk('local');
+
+        $original = $disk->get($submission->proof_path);
+
+        try {
+            $disk->put(
+                $submission->proof_path,
+                'tampered-payment-proof'
+            );
+
+            $this->get($url)->assertNotFound();
+        } finally {
+            $disk->put($submission->proof_path, $original);
+        }
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                $disk->get($submission->proof_path)
+            )
+        );
+
+        $this->assertEquals(
+            $submission,
+            DB::table('academy_payment_submissions')
+                ->where('organization_id', $organizationId)
+                ->where('id', $submissionId)
+                ->first()
+        );
+
+        $this->assertEquals(
+            $ledgerBefore,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertEquals(
+            $eventsBefore,
+            DB::table('academy_payment_receipt_events')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_settlement_http_proof_missing_file_denied(): void
+    {
+        $f = $this->submissionFixture();
+
+        $submissionId = $this->incomingSettlementPending($f);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $f['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            'settlement_only',
+            app(AcademySettlementAccessPolicy::class)
+                ->mode($organizationId, 'finance')
+        );
+
+        $submission = DB::table('academy_payment_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+
+        $this->assertSame(
+            (int) $f['owner']->id,
+            (int) $submission->recipient_user_id
+        );
+
+        $this->assertSame('pending', $submission->status);
+
+        Storage::disk('local')->assertExists(
+            $submission->proof_path
+        );
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash(
+                'sha256',
+                Storage::disk('local')->get(
+                    $submission->proof_path
+                )
+            )
+        );
+
+        $url = route('academy.payments.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $this->asReceiptOwner($f);
+
+        $ledgerBefore = DB::table('academy_payments')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $eventsBefore = DB::table('academy_payment_receipt_events')
+            ->where('organization_id', $organizationId)
+            ->orderBy('id')
+            ->get()
+            ->toArray();
+
+        $disk = Storage::disk('local');
+
+        $original = $disk->get($submission->proof_path);
+
+        try {
+            $disk->delete($submission->proof_path);
+
+            $this->get($url)->assertNotFound();
+        } finally {
+            $disk->put($submission->proof_path, $original);
+        }
+
+        $disk->assertExists($submission->proof_path);
+
+        $this->assertEquals(
+            $submission,
+            DB::table('academy_payment_submissions')
+                ->where('organization_id', $organizationId)
+                ->where('id', $submissionId)
+                ->first()
+        );
+
+        $this->assertEquals(
+            $ledgerBefore,
+            DB::table('academy_payments')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertEquals(
+            $eventsBefore,
+            DB::table('academy_payment_receipt_events')
+                ->where('organization_id', $organizationId)
+                ->orderBy('id')
+                ->get()
+                ->toArray()
+        );
+
+        $this->assertDatabaseMissing('academy_payments', [
+            'submission_id' => $submissionId,
+        ]);
+
+        $this->assertSame(0, DB::transactionLevel());
     }
 }

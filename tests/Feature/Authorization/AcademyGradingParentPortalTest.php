@@ -444,14 +444,14 @@ class AcademyGradingParentPortalTest extends TestCase
         $this->assertDatabaseMissing('academy_payments', ['submission_id' => $id]);
         $this->assertDenied(409, fn () => DB::transaction(fn () => app(AcademyGradingFinance::class)->requireClearance($a)));
         $receipt = app(AcademyPaymentReceiptService::class);
-        $this->assertDenied(403, fn () => $receipt->confirm($r, $org, $id, 5000, $day, 'BANK-001'));
+        $this->assertDenied(403, fn () => $receipt->confirm($r, $org, $id, 5000, $day, 'BANK-001', receiptVerified: true));
         $this->actingAs($owner);
         $o = $this->participantRequest($owner, 'owner');
-        $payment = $receipt->confirm($o, $org, $id, 5000, $day, 'BANK-001');
+        $payment = $receipt->confirm($o, $org, $id, 5000, $day, 'BANK-001', receiptVerified: true);
         $this->assertDatabaseHas('academy_payment_allocations', ['payment_id' => $payment, 'invoice_id' => $a->invoice_id, 'amount_minor' => 5000]);
         $this->assertDatabaseHas('academy_invoices', ['id' => $a->invoice_id, 'status' => 'paid']);
         try {
-            $receipt->confirm($o, $org, $id, 5000, $day, 'BANK-002');
+            $receipt->confirm($o, $org, $id, 5000, $day, 'BANK-002', receiptVerified: true);
             $this->fail('Duplicate confirmation allowed');
         } catch (\DomainException $e) {
             $this->assertStringContainsString('already been reviewed', $e->getMessage());
@@ -522,7 +522,7 @@ class AcademyGradingParentPortalTest extends TestCase
         $id = $portal->submit($r, $org, $a->id, $grant, 2000, '2027-01-15', 'TEST-003', $this->proofFile());
         $this->actingAs($owner);
         $o = $this->participantRequest($owner, 'owner');
-        app(AcademyPaymentReceiptService::class)->confirm($o, $org, $id, 2000, '2027-01-15', 'BANK-003');
+        app(AcademyPaymentReceiptService::class)->confirm($o, $org, $id, 2000, '2027-01-15', 'BANK-003', receiptVerified: true);
         $this->assertDatabaseHas('academy_invoices', ['id' => $a->invoice_id, 'status' => 'partial']);
         $this->atTime('2027-01-30 03:00:00');
         $this->assertDenied(409, fn () => app(AcademyGradingResultService::class)->record($o, $org, $a->id, 'passed'));

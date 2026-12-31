@@ -4,8 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Organization;
 use App\Services\AcademyBillingPeriod;
-use App\Services\AcademyFinanceAuthorization;
+use App\Services\AcademyIncomingSettlementAuthorization;
 use App\Services\AcademyPaymentReceiptService;
+use App\Services\AcademySettlementAccessPolicy;
 use DomainException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,13 +18,13 @@ use InvalidArgumentException;
 class AcademyPaymentController extends Controller
 {
     public function __construct(
-        private AcademyFinanceAuthorization $authorization,
+        private AcademyIncomingSettlementAuthorization $authorization,
         private AcademyPaymentReceiptService $receipts,
     ) {}
 
     private function context(Request $request): array
     {
-        $context = $this->authorization->context($request);
+        $context = $this->authorization->receiptContext($request);
 
         abort_unless(
             Schema::hasTable('academy_payment_receipt_events')
@@ -115,6 +116,15 @@ class AcademyPaymentController extends Controller
                 'submissions' => $submissions,
                 'counts' => $counts,
                 'status' => $status,
+                'settlementOnly' => config(
+                    'academy-modules.settlement_integration_enabled',
+                    false
+                ) && app(
+                    AcademySettlementAccessPolicy::class
+                )->mode(
+                    $organizationId,
+                    'finance'
+                ) === AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
                 'today' => now(
                     $organization->timezone
                 )->toDateString(),
@@ -143,6 +153,11 @@ class AcademyPaymentController extends Controller
                 'receipt_verified' => ['required', 'accepted'],
                 'final_settlement_verified' => ['required', 'accepted'],
             ]);
+
+            abort_unless(
+                (int) $reconciliation['organization_id'] === $organizationId,
+                403
+            );
 
             try {
                 app(
@@ -243,7 +258,8 @@ class AcademyPaymentController extends Controller
                     (int) $actualAmount,
                     $data['received_on'],
                     $data['bank_reference'],
-                    $data['remarks'] ?? null
+                    $data['remarks'] ?? null,
+                    receiptVerified: $request->boolean('receipt_verified')
                 );
             } else {
                 $this->receipts->reportIssue(

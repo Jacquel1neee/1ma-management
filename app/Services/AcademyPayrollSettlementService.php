@@ -7,6 +7,7 @@ use App\Models\AcademyPayrollObligationItem;
 use App\Models\Organization;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -157,6 +158,9 @@ class AcademyPayrollSettlementService
                 $month,
                 $currency
             ) {
+                app(AcademyEarnedPayrollBoundary::class)
+                    ->assertLocked($organizationId);
+
                 $profile = DB::table('academy_coach_profiles')
                     ->where('organization_id', $organizationId)
                     ->where('id', $coachProfileId)
@@ -178,7 +182,13 @@ class AcademyPayrollSettlementService
                     $recipientId
                 );
 
-                $rows = $this->payable($academy, $month)
+                $eligible = app(AcademyEarnedPayrollCutoff::class)
+                    ->restrictLocked(
+                        $this->payable($academy, $month),
+                        $organizationId
+                    );
+
+                $rows = $eligible
                     ->where(
                         'sessions.coach_profile_id',
                         $coachProfileId
@@ -275,10 +285,15 @@ class AcademyPayrollSettlementService
         $this->generateObligation($request, $data);
     }
 
-    public function overview(
+    /**
+     * Read-only legacy settlement history.
+     *
+     * This method does not grant operational or settlement access.
+     */
+    public function legacyHistory(
         Request $request,
-        ?string $month
-    ): array {
+        string $month
+    ): LengthAwarePaginator {
         [$actor, $organizationId, $role] =
             $this->authorization->context($request);
 
@@ -287,15 +302,21 @@ class AcademyPayrollSettlementService
             403
         );
 
-        $academy = Organization::query()
-            ->whereKey($organizationId)
-            ->firstOrFail();
+        abort_unless(
+            preg_match(
+                '/\A[0-9]{4}-(0[1-9]|1[0-2])\z/',
+                $month
+            ),
+            422
+        );
 
-        $month ??= CarbonImmutable::now(
-            $academy->timezone
-        )->format('Y-m');
-
-        $unpaid = $this->payable($academy, $month);
+        abort_unless(
+            Organization::query()
+                ->whereKey($organizationId)
+                ->where('is_active', true)
+                ->exists(),
+            403
+        );
 
         $history = DB::table(
             'academy_payroll_settlements as settlements'
@@ -326,15 +347,59 @@ class AcademyPayrollSettlementService
         );
 
         if ($role === 'coach') {
+            $history->where(
+                'profiles.user_id',
+                $actor->id
+            );
+        }
+
+        return $history->select([
+            'settlements.id',
+            'settlements.currency',
+            'settlements.total_minor',
+            'settlements.paid_on',
+            'settlements.payment_reference',
+            'coaches.name as coach_name',
+        ])->latest('settlements.paid_on')
+            ->paginate(30)
+            ->withQueryString();
+    }
+
+    public function overview(
+        Request $request,
+        ?string $month
+    ): array {
+        [$actor, $organizationId, $role] =
+            $this->authorization->context($request);
+
+        abort_unless(
+            in_array($role, ['owner', 'coach'], true),
+            403
+        );
+
+        if (config('academy-modules.enforcement_enabled', false)) {
+            app(AcademyModuleRuntime::class)->requireEnabled(
+                (int) $organizationId,
+                'payroll'
+            );
+        }
+
+        $academy = Organization::query()
+            ->whereKey($organizationId)
+            ->firstOrFail();
+
+        $month ??= CarbonImmutable::now(
+            $academy->timezone
+        )->format('Y-m');
+
+        $unpaid = $this->payable($academy, $month);
+
+        if ($role === 'coach') {
             $unpaid->where(
                 'profiles.user_id',
                 $actor->id
             );
 
-            $history->where(
-                'profiles.user_id',
-                $actor->id
-            );
         }
 
         return [
@@ -357,16 +422,10 @@ class AcademyPayrollSettlementService
                 'sessions.currency',
                 'coaches.name'
             )->get(),
-            'history' => $history->select([
-                'settlements.id',
-                'settlements.currency',
-                'settlements.total_minor',
-                'settlements.paid_on',
-                'settlements.payment_reference',
-                'coaches.name as coach_name',
-            ])->latest('settlements.paid_on')
-                ->paginate(30)
-                ->withQueryString(),
+            'history' => $this->legacyHistory(
+                $request,
+                $month
+            ),
         ];
     }
 }

@@ -203,15 +203,45 @@
         ];
     }
 
-    if (
-        $gradingParentAvailable
+    $memberPaymentAvailable = false;
+
+    if (! config('academy-modules.enforcement_enabled', false)) {
+        $memberPaymentAvailable =
+            $gradingParentAvailable
+            && \Illuminate\Support\Facades\Route::has('academy.payer.index')
+            && $gradingPermissions->allows(
+                auth()->user(),
+                request()->session(),
+                'payments.submit'
+            );
+    } elseif (
+        auth()->check()
+        && request()->hasSession()
         && \Illuminate\Support\Facades\Route::has('academy.payer.index')
-        && $gradingPermissions->allows(
-            auth()->user(),
-            request()->session(),
-            'payments.submit'
-        )
     ) {
+        $paymentVisibility = app(
+            \App\Services\AcademyModuleVisibility::class
+        );
+
+        $paymentPermissions = app(
+            \App\Services\OrganizationAuthorization::class
+        );
+
+        $memberPaymentAvailable =
+            $paymentVisibility->module(request(), 'member_portal')
+            && $paymentVisibility->module(request(), 'finance')
+            && $paymentPermissions->role(
+                auth()->user(),
+                request()->session()
+            ) === 'parent'
+            && $paymentPermissions->allows(
+                auth()->user(),
+                request()->session(),
+                'payments.submit'
+            );
+    }
+
+    if ($memberPaymentAvailable) {
         $memberCards[] = [
             'label' => 'My Payments',
             'zh' => '我的付款',
@@ -222,6 +252,10 @@
             'key' => 'member-payments',
         ];
     }
+
+    $memberCards = app(
+        \App\Services\AcademyModuleVisibility::class
+    )->filterMemberCards(request(), $memberCards);
 @endphp
 
 <section data-ui="member-portal-dashboard" id="member-home">

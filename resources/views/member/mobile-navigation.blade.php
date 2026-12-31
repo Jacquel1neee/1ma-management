@@ -91,6 +91,14 @@
             'path' => 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M5 21v-2a7 7 0 0 1 14 0v2',
         ];
     }
+
+    $mobileItems = app(
+        \App\Services\AcademyModuleVisibility::class
+    )->filterMemberMobile(
+        request(),
+        $mobileItems,
+        $memberCards ?? []
+    );
 @endphp
 
 @if(count($mobileItems))

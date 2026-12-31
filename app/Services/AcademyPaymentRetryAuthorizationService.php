@@ -46,11 +46,21 @@ class AcademyPaymentRetryAuthorizationService
         $incoming = $direction === 'incoming';
 
         $authorization = $incoming
-            ? $this->finance
+            ? app(AcademyIncomingSettlementAuthorization::class)
             : $this->outgoing;
 
+        $resolveContext = static function () use (
+            $authorization,
+            $incoming,
+            $request
+        ): array {
+            return $incoming
+                ? $authorization->retryContext($request)
+                : $authorization->context($request);
+        };
+
         [$actor, $currentOrganization] =
-            $authorization->context($request);
+            $resolveContext();
 
         abort_unless(
             (int) $currentOrganization === $organizationId,
@@ -71,7 +81,7 @@ class AcademyPaymentRetryAuthorizationService
                 User $fresh
             ) use (
                 $request,
-                $authorization,
+                $resolveContext,
                 $direction,
                 $incoming,
                 $organizationId,
@@ -85,7 +95,7 @@ class AcademyPaymentRetryAuthorizationService
                 $validHours
             ): int {
                 [$currentActor, $currentOrganization] =
-                    $authorization->context($request);
+                    $resolveContext();
 
                 abort_unless(
                     (int) $organization->id === $organizationId
@@ -93,6 +103,37 @@ class AcademyPaymentRetryAuthorizationService
                     && (int) $currentActor->id === (int) $fresh->id,
                     403
                 );
+
+                if (
+                    config('academy-modules.enforcement_enabled', false)
+                ) {
+                    $settlementEnabled = config(
+                        'academy-modules.settlement_integration_enabled',
+                        false
+                    );
+
+                    $mode = app(AcademySettlementAccessPolicy::class)
+                        ->mode($organizationId, 'finance');
+
+                    if (
+                        $settlementEnabled
+                        && $mode === AcademySettlementAccessPolicy::SETTLEMENT_ONLY
+                    ) {
+                        $recordOperation = $incoming
+                            ? AcademySettlementAccessPolicy::RECONCILE_INCOMING
+                            : AcademySettlementAccessPolicy::RECONCILE_OUTGOING;
+
+                        app(AcademySettlementRecordBoundary::class)
+                            ->assertExistingLocked(
+                                $organizationId,
+                                $recordOperation,
+                                $submissionId
+                            );
+                    } else {
+                        app(AcademyFinancialModuleBoundary::class)
+                            ->assertLocked($organizationId);
+                    }
+                }
 
                 $table = $incoming
                     ? 'academy_payment_submissions'

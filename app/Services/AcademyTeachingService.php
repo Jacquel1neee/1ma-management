@@ -55,6 +55,12 @@ class AcademyTeachingService
                     403
                 );
 
+                app(AcademyFinancialModuleBoundary::class)
+                    ->assertLocked(
+                        $organizationId,
+                        ['teaching']
+                    );
+
                 $session = AcademyClassSession::query()
                     ->where('organization_id', $organizationId)
                     ->whereKey($sessionId)
@@ -199,6 +205,12 @@ class AcademyTeachingService
                     403
                 );
 
+                app(AcademyFinancialModuleBoundary::class)
+                    ->assertLocked(
+                        $organizationId,
+                        ['teaching']
+                    );
+
                 $session = AcademyClassSession::query()
                     ->where('organization_id', $organizationId)
                     ->whereKey($sessionId)
@@ -269,6 +281,13 @@ class AcademyTeachingService
     ): array {
         [$actor, $organizationId, $role] =
             $this->authorization->context($request);
+
+        if (config('academy-modules.enforcement_enabled', false)) {
+            app(AcademyModuleRuntime::class)->requireEnabled(
+                (int) $organizationId,
+                'teaching'
+            );
+        }
 
         $academy = Organization::query()
             ->whereKey($organizationId)

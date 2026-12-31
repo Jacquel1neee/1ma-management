@@ -603,7 +603,8 @@ class AcademyEquipmentFinanceTest extends TestCase
                 $id,
                 $amount,
                 $day,
-                'EQ-BANK-001'
+                'EQ-BANK-001',
+                receiptVerified: true
             );
 
         return [$f, $a, $owner, $r, $org, $invoice, $id, $payment];
@@ -815,7 +816,7 @@ class AcademyEquipmentFinanceTest extends TestCase
 
         $this->blocked(
             fn () => app(AcademyPaymentReceiptService::class)
-                ->confirm($r, $org, $id, 24000, $day, 'SELF-CONFIRM')
+                ->confirm($r, $org, $id, 24000, $day, 'SELF-CONFIRM', receiptVerified: true)
         );
 
         $this->assertDatabaseCount('academy_payments', 0);
@@ -830,7 +831,7 @@ class AcademyEquipmentFinanceTest extends TestCase
 
         $this->blocked(
             fn () => app(AcademyPaymentReceiptService::class)
-                ->confirm($r, $org, $id, 24000, $day, 'OTHER-OWNER')
+                ->confirm($r, $org, $id, 24000, $day, 'OTHER-OWNER', receiptVerified: true)
         );
 
         $this->assertDatabaseCount('academy_payments', 0);

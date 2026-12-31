@@ -763,7 +763,8 @@ class AcademyCompetitionTeamPaymentLifecycleTest extends TestCase
             $submissionId,
             $amount ?? (int) $charge->fee_minor,
             now()->toDateString(),
-            'TEAM-BANK-'.$submissionId
+            'TEAM-BANK-'.$submissionId,
+            receiptVerified: true
         );
     }
 
@@ -828,7 +829,8 @@ class AcademyCompetitionTeamPaymentLifecycleTest extends TestCase
                 $submission,
                 5000,
                 now()->toDateString(),
-                'SELF-CONFIRM'
+                'SELF-CONFIRM',
+                receiptVerified: true
             ),
             403
         );
