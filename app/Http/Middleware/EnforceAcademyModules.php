@@ -165,10 +165,24 @@ class EnforceAcademyModules
             ! config('organization.authorization_enabled', false)
             || ! config('academy-modules.enforcement_enabled', false)
             || ! config('academy-modules.settlement_integration_enabled', false)
-            || $routeName !== 'academy.operations.outgoing.review'
-            || ! $request->isMethod('POST')
             || $this->routes->modulesForRoute($routeName) !== ['finance']
         ) {
+            return false;
+        }
+
+        $operation = match ($routeName) {
+            'academy.operations.outgoing.index',
+            'academy.operations.outgoing.proof.download' => $request->isMethod('GET')
+                || $request->isMethod('HEAD')
+                    ? AcademySettlementAccessPolicy::READ_HISTORY
+                    : null,
+            'academy.operations.outgoing.review' => $request->isMethod('POST')
+                ? AcademySettlementAccessPolicy::REVIEW_OUTGOING
+                : null,
+            default => null,
+        };
+
+        if ($operation === null) {
             return false;
         }
 
@@ -180,7 +194,7 @@ class EnforceAcademyModules
             $mode !== AcademySettlementAccessPolicy::SETTLEMENT_ONLY
             || ! $policy->permitsOperationClass(
                 $mode,
-                AcademySettlementAccessPolicy::REVIEW_OUTGOING
+                $operation
             )
         ) {
             return false;

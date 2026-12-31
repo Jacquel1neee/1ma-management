@@ -8,6 +8,7 @@ use App\Services\AcademyBillingPeriod;
 use App\Services\AcademyOutgoingAuthorization;
 use App\Services\AcademyOutgoingObligationService;
 use App\Services\AcademyOutgoingPaymentService;
+use App\Services\AcademySettlementAccessPolicy;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -20,6 +21,13 @@ class AcademyOutgoingPaymentController extends Controller
     ) {
         [$actor, $organizationId, $role] =
             $authorization->context($request);
+
+        $settlementOnly =
+            config('academy-modules.settlement_integration_enabled', false)
+            && app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            ) === AcademySettlementAccessPolicy::SETTLEMENT_ONLY;
 
         $academy = Organization::query()
             ->whereKey($organizationId)
@@ -44,6 +52,50 @@ class AcademyOutgoingPaymentController extends Controller
             );
         }
 
+        if ($settlementOnly) {
+            $query->whereExists(function ($history) use (
+                $actor,
+                $role
+            ) {
+                $history->selectRaw('1')
+                    ->from('academy_outgoing_submissions as history')
+                    ->whereColumn(
+                        'history.organization_id',
+                        'obligations.organization_id'
+                    )
+                    ->whereColumn(
+                        'history.obligation_id',
+                        'obligations.id'
+                    )
+                    ->whereColumn(
+                        'history.recipient_user_id',
+                        'obligations.recipient_user_id'
+                    )
+                    ->whereColumn(
+                        'history.payer_user_id',
+                        '!=',
+                        'history.recipient_user_id'
+                    )
+                    ->whereIn(
+                        'history.status',
+                        ['pending', 'confirmed', 'disputed']
+                    )
+                    ->where(function ($participant) use ($actor, $role) {
+                        $participant->where(
+                            'history.recipient_user_id',
+                            $actor->id
+                        );
+
+                        if ($role === 'owner') {
+                            $participant->orWhere(
+                                'history.payer_user_id',
+                                $actor->id
+                            );
+                        }
+                    });
+            });
+        }
+
         $items = $query->orderByDesc('obligations.id')
             ->paginate(15, [
                 'obligations.id',
@@ -61,7 +113,8 @@ class AcademyOutgoingPaymentController extends Controller
             $organizationId,
             $actor,
             $role,
-            $obligations
+            $obligations,
+            $settlementOnly
         ) {
             $item->balance = $obligations->outstanding(
                 $request,
@@ -77,6 +130,33 @@ class AcademyOutgoingPaymentController extends Controller
             )->where(
                 'obligation_id',
                 $item->id
+            )->when(
+                $settlementOnly,
+                function ($history) use ($actor, $role, $item) {
+                    $history->where(
+                        'recipient_user_id',
+                        $item->recipient_user_id
+                    )->whereColumn(
+                        'payer_user_id',
+                        '!=',
+                        'recipient_user_id'
+                    )->whereIn(
+                        'status',
+                        ['pending', 'confirmed', 'disputed']
+                    )->where(function ($participant) use ($actor, $role) {
+                        $participant->where(
+                            'recipient_user_id',
+                            $actor->id
+                        );
+
+                        if ($role === 'owner') {
+                            $participant->orWhere(
+                                'payer_user_id',
+                                $actor->id
+                            );
+                        }
+                    });
+                }
             )->orderByDesc('id')->first([
                 'id',
                 'payer_user_id',
@@ -91,7 +171,8 @@ class AcademyOutgoingPaymentController extends Controller
 
             $item->banks = collect();
 
-            $item->can_pay = $role === 'owner'
+            $item->can_pay = ! $settlementOnly
+                && $role === 'owner'
                 && (int) $item->recipient_user_id !== (int) $actor->id
                 && in_array($item->status, ['issued', 'partial'], true)
                 && $item->balance['outstanding_minor'] > 0
@@ -140,7 +221,7 @@ class AcademyOutgoingPaymentController extends Controller
 
         $recipients = collect();
 
-        if ($role === 'owner') {
+        if ($role === 'owner' && ! $settlementOnly) {
             $recipients = DB::table(
                 'organization_memberships as memberships'
             )->join(
@@ -212,7 +293,8 @@ class AcademyOutgoingPaymentController extends Controller
                 'academy',
                 'role',
                 'items',
-                'recipients'
+                'recipients',
+                'settlementOnly'
             )
         )->header('Cache-Control', 'no-store, private')
             ->header('Referrer-Policy', 'no-referrer')

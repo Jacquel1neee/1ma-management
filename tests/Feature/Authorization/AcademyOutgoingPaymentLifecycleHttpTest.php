@@ -7206,7 +7206,7 @@ class AcademyOutgoingPaymentLifecycleHttpTest extends TestCase
         );
     }
 
-    public function test_settlement_acceptance_production_workspace_stays_locked(): void
+    public function test_settlement_acceptance_production_workspace_preserves_write_locks(): void
     {
         $fixture = $this->paymentFixture();
 
@@ -7216,7 +7216,9 @@ class AcademyOutgoingPaymentLifecycleHttpTest extends TestCase
 
         $this->get(
             route('academy.operations.outgoing.index')
-        )->assertForbidden();
+        )->assertOk()
+            ->assertViewHas('settlementOnly', true)
+            ->assertSee('Historical Outgoing Settlement');
 
         $this->post(
             route('academy.operations.outgoing.submit'),
@@ -11178,6 +11180,718 @@ class AcademyOutgoingPaymentLifecycleHttpTest extends TestCase
         $this->assertSame(0, DB::transactionLevel());
 
         $this->travelBack();
+    }
+
+    private function outgoingSettlementSidebarLinks(
+        string $html
+    ): array {
+        $previous = libxml_use_internal_errors(true);
+
+        try {
+            $document = new \DOMDocument;
+
+            $this->assertTrue(
+                $document->loadHTML(
+                    $html,
+                    LIBXML_NONET
+                )
+            );
+
+            $xpath = new \DOMXPath($document);
+
+            $nodes = $xpath->query(
+                '//nav[@data-ui="grouped-sidebar"]'
+                .'//a[span[@data-en="Outgoing Settlement"]]'
+            );
+
+            $this->assertNotFalse($nodes);
+
+            $links = [];
+
+            foreach ($nodes as $node) {
+                $links[] = [
+                    'href' => $node->getAttribute('href'),
+                    'current' => $node->getAttribute('aria-current'),
+                ];
+            }
+
+            return $links;
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+        }
+    }
+
+    public function test_outgoing_settlement_sidebar_actual_participants(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $submissionId = $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            )
+        );
+
+        $workspace = route('academy.operations.outgoing.index');
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $page = $this->get($workspace)->assertOk();
+
+            $links = $this->outgoingSettlementSidebarLinks(
+                $page->getContent()
+            );
+
+            $this->assertSame([
+                [
+                    'href' => $workspace,
+                    'current' => 'page',
+                ],
+            ], $links);
+        }
+
+        $this->assertDatabaseHas(
+            'academy_outgoing_submissions',
+            [
+                'id' => $submissionId,
+                'organization_id' => $organizationId,
+                'status' => 'pending',
+            ]
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments',
+            0
+        );
+
+        $this->assertFalse(
+            app(AcademyModuleRuntime::class)
+                ->enabled($organizationId, 'finance')
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_outgoing_settlement_sidebar_no_history(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            )
+        );
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_submissions',
+            0
+        );
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $page = $this->get(
+                route('academy.operations.outgoing.index')
+            )->assertOk();
+
+            $this->assertSame(
+                [],
+                $this->outgoingSettlementSidebarLinks(
+                    $page->getContent()
+                )
+            );
+        }
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments',
+            0
+        );
+    }
+
+    public function test_outgoing_settlement_sidebar_default_flag_denied(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $page = $this->get(
+                route('academy.coaching.index')
+            )->assertOk();
+
+            $this->assertSame(
+                [],
+                $this->outgoingSettlementSidebarLinks(
+                    $page->getContent()
+                )
+            );
+
+            $this->get(
+                route('academy.operations.outgoing.index')
+            )->assertForbidden();
+        }
+
+        $this->assertDatabaseCount(
+            'academy_outgoing_payments',
+            0
+        );
+    }
+
+    public function test_outgoing_settlement_privacy_unrelated_staff(): void
+    {
+        $fixture = $this->paymentFixture();
+        $id = $this->productionPending($fixture);
+
+        $otherOwner = $this->staff('owner');
+        $otherAdmin = $this->staff('admin');
+        $otherCoach = $this->staff('coach');
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $org = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $org,
+                'finance'
+            )
+        );
+
+        $workspace = route('academy.operations.outgoing.index');
+
+        $proof = route('academy.operations.outgoing.proof.download', [
+            'organizationId' => $org,
+            'submissionId' => $id,
+        ]);
+
+        $submission = AcademyOutgoingSubmission::findOrFail($id);
+
+        $before = $submission->getRawOriginal();
+
+        foreach ([
+            'owner' => $otherOwner,
+            'admin' => $otherAdmin,
+            'coach' => $otherCoach,
+        ] as $role => $actor) {
+            $this->loginAs($actor, $role);
+
+            $page = $this->get($workspace)
+                ->assertOk()
+                ->assertViewHas('settlementOnly', true)
+                ->assertViewHas('items', function ($items) {
+                    return $items->total() === 0;
+                })
+                ->assertDontSee($proof)
+                ->assertDontSee('Management allowance');
+
+            $this->assertSame(
+                [],
+                $this->outgoingSettlementSidebarLinks(
+                    $page->getContent()
+                )
+            );
+
+            $this->get($proof)->assertNotFound();
+        }
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $this->get($workspace)
+                ->assertOk()
+                ->assertViewHas('items', function ($items) {
+                    return $items->total() === 1;
+                })
+                ->assertSee($proof);
+
+            $this->get($proof)->assertOk();
+        }
+
+        $this->assertEquals(
+            $before,
+            $submission->fresh()->getRawOriginal()
+        );
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_outgoing_settlement_privacy_admin_recipient(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $admin = $this->staff('admin');
+
+        $this->loginAs($fixture['owner'], 'owner');
+
+        $obligationId = $this->postJson(
+            '/__tests/outgoing-obligation',
+            $this->payload($admin)
+        )->assertCreated()->json('id');
+
+        $bank = new ReceivingBankAccount;
+
+        $bank->forceFill([
+            'organization_id' => $this->academy->id,
+            'recipient_user_id' => $admin->id,
+            'bank_name' => 'Admin Test Bank',
+            'account_holder' => 'Test Admin',
+            'account_number' => '987654321098',
+            'account_last_four' => '1098',
+            'created_by' => $admin->id,
+            'is_active' => true,
+            'is_default' => true,
+        ])->save();
+
+        $fixture['coach'] = $admin;
+        $fixture['obligation_id'] = $obligationId;
+        $fixture['bank_id'] = $bank->id;
+
+        $id = $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $org = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $org,
+                'finance'
+            )
+        );
+
+        $this->assertDatabaseHas(
+            'academy_outgoing_submissions',
+            [
+                'id' => $id,
+                'recipient_user_id' => $admin->id,
+                'status' => 'pending',
+            ]
+        );
+
+        $workspace = route('academy.operations.outgoing.index');
+
+        $proof = route('academy.operations.outgoing.proof.download', [
+            'organizationId' => $org,
+            'submissionId' => $id,
+        ]);
+
+        $this->loginAs($admin, 'admin');
+
+        $page = $this->get($workspace)
+            ->assertOk()
+            ->assertViewHas('settlementOnly', true)
+            ->assertViewHas('items', function ($items) {
+                return $items->total() === 1;
+            })
+            ->assertSee($proof)
+            ->assertDontSee('987654321098');
+
+        $this->assertSame([
+            [
+                'href' => $workspace,
+                'current' => 'page',
+            ],
+        ], $this->outgoingSettlementSidebarLinks(
+            $page->getContent()
+        ));
+
+        $response = $this->get($proof)->assertOk();
+
+        $this->assertSame(
+            AcademyOutgoingSubmission::findOrFail($id)->proof_sha256,
+            hash('sha256', $response->getContent())
+        );
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_outgoing_settlement_privacy_proof_integrity(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $id = $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $org = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $org,
+                'finance'
+            )
+        );
+
+        $submission = AcademyOutgoingSubmission::findOrFail($id);
+
+        $disk = Storage::disk('local');
+        $path = $submission->proof_path;
+
+        $original = $disk->get($path);
+
+        $this->assertSame(
+            $submission->proof_sha256,
+            hash('sha256', $original)
+        );
+
+        $tables = [
+            'academy_outgoing_obligations',
+            'academy_outgoing_submissions',
+            'academy_outgoing_payments',
+            'academy_outgoing_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $org) {
+            $result = [];
+
+            foreach ($tables as $table) {
+                $result[$table] = DB::table($table)
+                    ->where('organization_id', $org)
+                    ->orderBy('id')
+                    ->get()
+                    ->toArray();
+            }
+
+            return $result;
+        };
+
+        $before = $snapshot();
+
+        $proof = route('academy.operations.outgoing.proof.download', [
+            'organizationId' => $org,
+            'submissionId' => $id,
+        ]);
+
+        try {
+            foreach (['tampered', 'missing'] as $condition) {
+                if ($condition === 'tampered') {
+                    $disk->put($path, 'Modified private payment proof');
+                } else {
+                    $disk->delete($path);
+                }
+
+                foreach (['owner', 'coach'] as $role) {
+                    $this->loginAs($fixture[$role], $role);
+
+                    $this->get($proof)->assertNotFound();
+
+                    $this->assertEquals($before, $snapshot());
+
+                    $this->assertSame(0, DB::transactionLevel());
+                }
+            }
+        } finally {
+            $disk->put($path, $original);
+        }
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $response = $this->get($proof)
+                ->assertOk()
+                ->assertHeader('X-Content-Type-Options', 'nosniff')
+                ->assertHeader('X-Frame-Options', 'DENY')
+                ->assertHeader('Referrer-Policy', 'no-referrer');
+
+            $this->assertSame(
+                $submission->proof_sha256,
+                hash('sha256', $response->getContent())
+            );
+        }
+
+        $this->assertEquals($before, $snapshot());
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
+    }
+
+    public function test_outgoing_settlement_privacy_operational_owner_preserved(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $id = $this->productionPending($fixture);
+
+        $otherOwner = $this->staff('owner');
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching', 'finance'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $org = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::OPERATIONAL,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $org,
+                'finance'
+            )
+        );
+
+        $this->loginAs($otherOwner, 'owner');
+
+        $this->get(route('academy.operations.outgoing.index'))
+            ->assertOk()
+            ->assertViewHas('settlementOnly', false)
+            ->assertViewHas('items', function ($items) {
+                return $items->total() === 1;
+            });
+
+        $this->get(route(
+            'academy.operations.outgoing.proof.download',
+            [
+                'organizationId' => $org,
+                'submissionId' => $id,
+            ]
+        ))->assertNotFound();
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
+    }
+
+    public function test_outgoing_settlement_workspace_and_proof(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $submissionId = $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => true,
+        ]);
+
+        $organizationId = (int) $this->academy->id;
+
+        $this->assertSame(
+            AcademySettlementAccessPolicy::SETTLEMENT_ONLY,
+            app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            )
+        );
+
+        $submission = DB::table('academy_outgoing_submissions')
+            ->where('organization_id', $organizationId)
+            ->where('id', $submissionId)
+            ->first();
+
+        $this->assertNotNull($submission);
+        $this->assertSame('pending', $submission->status);
+
+        $workspace = route('academy.operations.outgoing.index');
+
+        $proof = route('academy.operations.outgoing.proof.download', [
+            'organizationId' => $organizationId,
+            'submissionId' => $submissionId,
+        ]);
+
+        $tables = [
+            'academy_outgoing_obligations',
+            'academy_outgoing_submissions',
+            'academy_outgoing_payments',
+            'academy_outgoing_receipt_events',
+        ];
+
+        $snapshot = function () use ($tables, $organizationId) {
+            $result = [];
+
+            foreach ($tables as $table) {
+                $result[$table] = DB::table($table)
+                    ->where('organization_id', $organizationId)
+                    ->orderBy('id')
+                    ->get()
+                    ->toArray();
+            }
+
+            return $result;
+        };
+
+        $before = $snapshot();
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $page = $this->get($workspace)
+                ->assertOk()
+                ->assertViewHas('settlementOnly', true)
+                ->assertSee('Historical Outgoing Settlement')
+                ->assertSee('Private Payment Proof History')
+                ->assertSee($proof)
+                ->assertDontSee('Create payment obligation')
+                ->assertDontSee('Receiving Bank Details');
+
+            foreach (['create', 'submit', 'bank.reveal'] as $action) {
+                $page->assertDontSee(
+                    'action="'.route('academy.operations.outgoing.'.$action).'"',
+                    false
+                );
+            }
+
+            $response = $this->get($proof)
+                ->assertOk()
+                ->assertHeader(
+                    'Content-Type',
+                    'application/octet-stream'
+                )
+                ->assertHeader(
+                    'X-Content-Type-Options',
+                    'nosniff'
+                )
+                ->assertHeader(
+                    'X-Frame-Options',
+                    'DENY'
+                );
+
+            $this->assertSame(
+                $submission->proof_sha256,
+                hash('sha256', $response->getContent())
+            );
+
+            $this->assertStringContainsString(
+                'attachment;',
+                $response->headers->get('Content-Disposition')
+            );
+
+            $this->assertStringContainsString(
+                'no-store',
+                $response->headers->get('Cache-Control')
+            );
+
+            $this->get(route(
+                'academy.operations.outgoing.proof.download',
+                [
+                    'organizationId' => PHP_INT_MAX,
+                    'submissionId' => $submissionId,
+                ]
+            ))->assertNotFound();
+        }
+
+        $this->loginAs($fixture['owner'], 'owner');
+
+        foreach (['create', 'submit', 'bank.reveal'] as $action) {
+            $this->postJson(
+                route('academy.operations.outgoing.'.$action),
+                []
+            )->assertForbidden();
+        }
+
+        $this->assertEquals($before, $snapshot());
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
+
+        $this->assertFalse(
+            app(AcademyModuleRuntime::class)
+                ->enabled($organizationId, 'finance')
+        );
+
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_outgoing_settlement_workspace_default_denied(): void
+    {
+        $fixture = $this->paymentFixture();
+
+        $submissionId = $this->productionPending($fixture);
+
+        $this->configureFinancialLifecycleModules(
+            ['coaching'],
+            (int) $fixture['owner']->id
+        );
+
+        config([
+            'academy-modules.settlement_integration_enabled' => false,
+        ]);
+
+        foreach (['owner', 'coach'] as $role) {
+            $this->loginAs($fixture[$role], $role);
+
+            $this->get(route('academy.operations.outgoing.index'))
+                ->assertForbidden();
+
+            $this->get(route(
+                'academy.operations.outgoing.proof.download',
+                [
+                    'organizationId' => (int) $this->academy->id,
+                    'submissionId' => $submissionId,
+                ]
+            ))->assertForbidden();
+        }
+
+        $this->assertDatabaseCount('academy_outgoing_payments', 0);
     }
 
     public function test_outgoing_settlement_http_verified_receipt(): void

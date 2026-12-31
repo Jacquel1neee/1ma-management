@@ -143,6 +143,7 @@
                 'Membership',
                 'Payments',
                 'Payment Settlement',
+                'Outgoing Settlement',
                 'Payroll' => 'finance',
 
                 'Grading',

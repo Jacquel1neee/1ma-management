@@ -490,9 +490,14 @@ class ManagementNavigationService
         $filtered = app(AcademyModuleVisibility::class)
             ->filterNavigation($request, $resolved);
 
-        return $this->appendIncomingSettlement(
+        $filtered = $this->appendIncomingSettlement(
             $request,
             $resolved,
+            $filtered
+        );
+
+        return $this->appendOutgoingSettlement(
+            $request,
             $filtered
         );
     }
@@ -592,6 +597,135 @@ class ManagementNavigationService
 
             break;
         }
+
+        return $filtered;
+    }
+
+    private function appendOutgoingSettlement(
+        Request $request,
+        array $filtered
+    ): array {
+        if (
+            ! config('organization.authorization_enabled', false)
+            || ! config('academy-modules.enforcement_enabled', false)
+            || ! config('academy-modules.settlement_integration_enabled', false)
+            || ! $request->hasSession()
+            || ! $request->user()
+            || $request->user()->isDeveloper()
+            || $request->session()->exists(config('platform.session_key'))
+            || ! Route::has('academy.operations.outgoing.index')
+        ) {
+            return $filtered;
+        }
+
+        $organizationId = app(
+            AcademyModuleVisibility::class
+        )->organizationId($request);
+
+        if ($organizationId === null) {
+            return $filtered;
+        }
+
+        $policy = app(AcademySettlementAccessPolicy::class);
+
+        $mode = $policy->mode(
+            $organizationId,
+            'finance'
+        );
+
+        if (
+            $mode !== AcademySettlementAccessPolicy::SETTLEMENT_ONLY
+            || ! $policy->permitsOperationClass(
+                $mode,
+                AcademySettlementAccessPolicy::READ_HISTORY
+            )
+        ) {
+            return $filtered;
+        }
+
+        try {
+            [$actor, $authorizedOrganizationId, $role] = app(
+                AcademyOutgoingAuthorization::class
+            )->context($request);
+        } catch (HttpExceptionInterface $e) {
+            if (! in_array($e->getStatusCode(), [403, 404, 503], true)) {
+                throw $e;
+            }
+
+            return $filtered;
+        }
+
+        if (
+            $authorizedOrganizationId !== $organizationId
+            || (int) $actor->getKey() !== (int) $request->user()->getKey()
+            || $role !== $request->attributes->get('active_role')
+            || ! in_array($role, ['owner', 'admin', 'coach'], true)
+        ) {
+            return $filtered;
+        }
+
+        $actorId = (int) $actor->getKey();
+
+        $hasHistory = DB::table('academy_outgoing_submissions')
+            ->where('organization_id', $organizationId)
+            ->whereColumn('payer_user_id', '!=', 'recipient_user_id')
+            ->whereIn('status', ['pending', 'confirmed', 'disputed'])
+            ->where(function ($query) use ($actorId, $role) {
+                $query->where('recipient_user_id', $actorId);
+
+                if ($role === 'owner') {
+                    $query->orWhere('payer_user_id', $actorId);
+                }
+            })
+            ->exists();
+
+        if (! $hasHistory) {
+            return $filtered;
+        }
+
+        foreach ($filtered as $item) {
+            if (
+                ($item['route'] ?? null)
+                    === 'academy.operations.outgoing.index'
+            ) {
+                return $filtered;
+            }
+        }
+
+        $icon = null;
+
+        foreach (config('management.navigation', []) as $item) {
+            if (
+                in_array(
+                    $item['label'] ?? null,
+                    ['Payroll', 'Payments'],
+                    true
+                )
+                && is_string($item['icon'] ?? null)
+                && $item['icon'] !== ''
+            ) {
+                $icon = $item['icon'];
+
+                break;
+            }
+        }
+
+        if ($icon === null) {
+            return $filtered;
+        }
+
+        $filtered[] = [
+            'label' => 'Outgoing Settlement',
+            'zh' => '历史出款结算',
+            'route' => 'academy.operations.outgoing.index',
+            'icon' => $icon,
+            'available' => true,
+            'active' => $request->routeIs(
+                'academy.operations.outgoing.index',
+                'academy.operations.outgoing.review',
+                'academy.operations.outgoing.proof.download'
+            ),
+        ];
 
         return $filtered;
     }

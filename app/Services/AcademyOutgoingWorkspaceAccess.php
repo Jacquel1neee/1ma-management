@@ -21,9 +21,16 @@ class AcademyOutgoingWorkspaceAccess
 
         $actorId = (int) $actor->id;
 
+        $settlementOnly =
+            config('academy-modules.settlement_integration_enabled', false)
+            && app(AcademySettlementAccessPolicy::class)->mode(
+                $organizationId,
+                'finance'
+            ) === AcademySettlementAccessPolicy::SETTLEMENT_ONLY;
+
         $payable = collect();
 
-        if ($role === 'owner') {
+        if ($role === 'owner' && ! $settlementOnly) {
             $payable = AcademyOutgoingObligation::query()
                 ->where('organization_id', $organizationId)
                 ->where('recipient_user_id', '!=', $actorId)

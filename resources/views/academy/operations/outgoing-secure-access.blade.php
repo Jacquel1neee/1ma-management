@@ -6,7 +6,7 @@
 
 <div class="space-y-6 mt-6">
 
-    @if($secureAccess['is_owner'])
+    @if($secureAccess['is_owner'] && ! $settlementOnly)
         <section class="rounded-xl border border-neutral-200 dark:border-neutral-800 p-4 space-y-4">
             <h2 class="text-lg font-semibold">
                 Receiving Bank Details

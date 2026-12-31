@@ -2,6 +2,18 @@
 
 @section('academy-content')
 
+@if ($settlementOnly)
+    <section class="panel mb-4" role="status">
+        <h2>Historical Outgoing Settlement</h2>
+        <p>
+            Finance is disabled. Existing payment records
+            and verified receipt settlement remain available.
+            New obligations and transfer submissions are unavailable.
+        </p>
+    </section>
+@endif
+
+
 <nav class="flex flex-wrap gap-2 mb-4" aria-label="Payment workspace">
     @if(request()->attributes->get('active_role') === 'owner')
         <a href="{{ route('academy.payments.index') }}"
@@ -16,7 +28,8 @@
         {{ __('Outgoing Payments') }}
     </a>
 
-    @if(in_array(request()->attributes->get('active_role'), ['owner', 'coach'], true))
+    @if(in_array(request()->attributes->get('active_role'), ['owner', 'coach'], true)
+        && app(\App\Services\AcademyModuleVisibility::class)->route(request(), 'academy.operations.payroll'))
         <a href="{{ route('academy.operations.payroll') }}"
            class="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">
             {{ __('Payroll') }}
@@ -30,7 +43,8 @@
 
 <p>{{ $academy->name }}</p>
 
-@if (in_array($role, ['owner', 'coach'], true))
+@if (in_array($role, ['owner', 'coach'], true)
+    && app(\App\Services\AcademyModuleVisibility::class)->route(request(), 'academy.operations.payroll'))
     <a href="{{ route('academy.operations.payroll') }}">
         Back to Payroll
     </a>
@@ -41,7 +55,7 @@
     Only actual receipt confirmation reduces the outstanding balance.
 </p>
 
-@if ($role === 'owner')
+@if ($role === 'owner' && ! $settlementOnly)
 <section class="panel">
     <h2>Create payment obligation</h2>
 
